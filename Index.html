@@ -1,0 +1,727 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>LIA AI — Your AI Assistant</title>
+  <style>
+    :root {
+      --bg-top: #1a0d33;
+      --bg-bottom: #07050f;
+      --card-bg: rgba(34, 21, 61, 0.78);
+      --card-border: rgba(168, 85, 247, 0.25);
+      --accent-purple: #8b5cf6;
+      --accent-pink: #ec4899;
+      --text-main: #ffffff;
+      --text-muted: #b6add1;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      min-height: 100vh;
+      background: radial-gradient(circle at 50% 18%, #3b1973 0%, var(--bg-top) 38%, var(--bg-bottom) 100%);
+      color: var(--text-main);
+      display: flex;
+      justify-content: center;
+      overflow-x: hidden;
+    }
+
+    .app-container {
+      width: 100%;
+      max-width: 440px;
+      min-height: 100vh;
+      padding: 16px 18px 96px;
+      position: relative;
+    }
+
+    /* Top Header */
+    .top-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+
+    .menu-btn {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      color: #fff;
+      font-size: 20px;
+      cursor: pointer;
+    }
+
+    .brand-title {
+      text-align: center;
+    }
+
+    .brand-title h1 {
+      font-size: 24px;
+      letter-spacing: 3px;
+      font-weight: 800;
+    }
+
+    .brand-title span {
+      font-size: 10px;
+      letter-spacing: 2.5px;
+      color: var(--text-muted);
+      display: block;
+    }
+
+    .api-badge {
+      font-size: 11px;
+      padding: 6px 10px;
+      border-radius: 999px;
+      background: rgba(139, 92, 246, 0.22);
+      border: 1px solid rgba(168, 85, 247, 0.45);
+      color: #e9d5ff;
+      cursor: pointer;
+    }
+
+    /* Avatar Section */
+    .avatar-section {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      margin-top: 6px;
+    }
+
+    .greeting-tag {
+      position: absolute;
+      left: 6px;
+      top: 28px;
+      font-family: "Comic Sans MS", "Brush Script MT", cursive;
+      font-size: 22px;
+      line-height: 1.1;
+      color: #f3e8ff;
+      text-shadow: 0 0 14px rgba(168, 85, 247, 0.8);
+      transform: rotate(-8deg);
+      z-index: 2;
+      pointer-events: none;
+    }
+
+    .avatar-frame {
+      width: 220px;
+      height: 220px;
+      border-radius: 50%;
+      padding: 4px;
+      background: linear-gradient(135deg, #c084fc, #ec4899, #4f46e5);
+      box-shadow: 0 0 40px rgba(139, 92, 246, 0.45);
+      overflow: hidden;
+    }
+
+    .avatar-frame img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      border-radius: 50%;
+      background: #140b26;
+    }
+
+    /* Tap to Talk Button */
+    .mic-wrapper {
+      margin-top: -28px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      z-index: 3;
+    }
+
+    .mic-btn {
+      width: 78px;
+      height: 78px;
+      border-radius: 50%;
+      border: 2px solid rgba(244, 114, 182, 0.7);
+      background: radial-gradient(circle at 30% 30%, #2d1b4e, #120924);
+      color: #fff;
+      font-size: 30px;
+      cursor: pointer;
+      box-shadow: 0 0 25px rgba(168, 85, 247, 0.75), 0 0 45px rgba(236, 72, 153, 0.35);
+      transition: transform 0.15s ease, box-shadow 0.2s ease;
+    }
+
+    .mic-btn:active {
+      transform: scale(0.95);
+    }
+
+    .mic-btn.listening {
+      animation: pulseGlow 1.1s infinite alternate;
+      border-color: #38bdf8;
+    }
+
+    @keyframes pulseGlow {
+      from { box-shadow: 0 0 18px rgba(168, 85, 247, 0.8); }
+      to { box-shadow: 0 0 38px rgba(236, 72, 153, 1), 0 0 55px rgba(56, 189, 248, 0.6); }
+    }
+
+    .tap-label {
+      margin-top: 8px;
+      font-size: 16px;
+      font-weight: 600;
+      color: #f5f3ff;
+    }
+
+    .wave-bar {
+      margin-top: 6px;
+      font-size: 12px;
+      letter-spacing: 2px;
+      color: #c4b5fd;
+    }
+
+    /* Prompt Input */
+    .prompt-box {
+      margin-top: 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: rgba(25, 16, 46, 0.9);
+      border: 1px solid rgba(168, 85, 247, 0.4);
+      border-radius: 18px;
+      padding: 8px 8px 8px 14px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+
+    .prompt-box input {
+      flex: 1;
+      background: transparent;
+      border: none;
+      outline: none;
+      color: #fff;
+      font-size: 14px;
+    }
+
+    .prompt-box input::placeholder {
+      color: var(--text-muted);
+    }
+
+    .send-btn {
+      width: 42px;
+      height: 42px;
+      border-radius: 13px;
+      border: none;
+      background: linear-gradient(135deg, var(--accent-purple), #6d28d9);
+      color: #fff;
+      font-size: 17px;
+      cursor: pointer;
+    }
+
+    /* 3 Feature Cards */
+    .cards-grid {
+      margin-top: 16px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+
+    .feature-card {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 16px;
+      padding: 12px 8px;
+      text-align: center;
+      cursor: pointer;
+      transition: transform 0.15s ease, border-color 0.2s ease;
+    }
+
+    .feature-card.active {
+      border-color: #e879f9;
+      box-shadow: 0 0 16px rgba(192, 132, 252, 0.28);
+    }
+
+    .feature-card .icon {
+      font-size: 20px;
+      margin-bottom: 6px;
+    }
+
+    .feature-card .title {
+      font-size: 13px;
+      font-weight: 700;
+      margin-bottom: 3px;
+    }
+
+    .feature-card .desc {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      line-height: 1.25;
+    }
+
+    /* Output / Chat / History / Settings Views */
+    .panel {
+      margin-top: 16px;
+      background: rgba(20, 12, 38, 0.88);
+      border: 1px solid rgba(168, 85, 247, 0.28);
+      border-radius: 18px;
+      padding: 14px;
+      max-height: 290px;
+      overflow-y: auto;
+    }
+
+    .msg {
+      margin-bottom: 10px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      font-size: 13.5px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+    }
+
+    .msg.user {
+      background: rgba(139, 92, 246, 0.25);
+      border: 1px solid rgba(168, 85, 247, 0.4);
+      margin-left: 24px;
+    }
+
+    .msg.ai {
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      margin-right: 16px;
+    }
+
+    .msg img {
+      max-width: 100%;
+      border-radius: 10px;
+      margin-top: 8px;
+    }
+
+    .settings-box label {
+      display: block;
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+
+    .settings-box input, .settings-box select {
+      width: 100%;
+      padding: 10px;
+      border-radius: 10px;
+      border: 1px solid rgba(168, 85, 247, 0.4);
+      background: #120a24;
+      color: #fff;
+      margin-bottom: 12px;
+    }
+
+    .save-btn {
+      width: 100%;
+      padding: 10px;
+      border-radius: 12px;
+      border: none;
+      background: linear-gradient(135deg, var(--accent-purple), var(--accent-pink));
+      color: #fff;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    /* Bottom Navigation */
+    .bottom-nav {
+      position: fixed;
+      bottom: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: calc(100% - 28px);
+      max-width: 412px;
+      height: 64px;
+      background: rgba(24, 15, 45, 0.94);
+      border: 1px solid rgba(168, 85, 247, 0.35);
+      border-radius: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-around;
+      padding: 0 8px;
+      backdrop-filter: blur(12px);
+      z-index: 10;
+    }
+
+    .nav-item {
+      background: none;
+      border: none;
+      color: var(--text-muted);
+      font-size: 11px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      cursor: pointer;
+    }
+
+    .nav-item.active {
+      color: #f59e0b;
+      font-weight: 700;
+    }
+
+    .orb-btn {
+      width: 54px;
+      height: 54px;
+      margin-top: -22px;
+      border-radius: 50%;
+      border: 2px solid rgba(251, 191, 36, 0.75);
+      background: radial-gradient(circle at 35% 30%, #c084fc, #581c87 65%, #1e1b4b);
+      box-shadow: 0 0 22px rgba(168, 85, 247, 0.8);
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-container">
+    <!-- Top Header -->
+    <div class="top-bar">
+      <button class="menu-btn" onclick="switchTab('settings')" title="Settings">☰</button>
+      <div class="brand-title">
+        <h1>LIA AI</h1>
+        <span>YOUR AI ASSISTANT</span>
+      </div>
+      <button class="api-badge" id="apiStatusBtn" onclick="switchTab('settings')">API Key</button>
+    </div>
+
+    <!-- Home View -->
+    <div id="homeView">
+      <div class="avatar-section">
+        <div class="greeting-tag">Hi,<br/>I'm<br/>LIA ♡</div>
+        <div class="avatar-frame">
+          <img id="avatarImg"
+               src="https://api.dicebear.com/9.x/adventurer/svg?seed=Lia&backgroundColor=2e1065"
+               alt="LIA AI Avatar" />
+        </div>
+      </div>
+
+      <div class="mic-wrapper">
+        <button class="mic-btn" id="micBtn" onclick="toggleVoice()" title="Tap to Talk">🎙️</button>
+        <div class="tap-label" id="micStatus">Tap to Talk</div>
+        <div class="wave-bar">--- | -------- | -------- | ---</div>
+      </div>
+
+      <div class="prompt-box">
+        <span>✨</span>
+        <input type="text" id="promptInput" placeholder="Ask me anything..." onkeydown="if(event.key==='Enter') sendPrompt()" />
+        <button class="send-btn" onclick="sendPrompt()">➤</button>
+      </div>
+
+      <div class="cards-grid">
+        <div class="feature-card active" id="card-chat" onclick="selectMode('chat')">
+          <div class="icon">💬</div>
+          <div class="title">Chat</div>
+          <div class="desc">Get instant answers</div>
+        </div>
+        <div class="feature-card" id="card-image" onclick="selectMode('image')">
+          <div class="icon">🖼️</div>
+          <div class="title">Create Image</div>
+          <div class="desc">Photos into sketches</div>
+        </div>
+        <div class="feature-card" id="card-write" onclick="selectMode('write')">
+          <div class="icon">📄</div>
+          <div class="title">Write</div>
+          <div class="desc">Notes, code, content</div>
+        </div>
+      </div>
+
+      <div class="panel" id="liveChatPanel">
+        <div class="msg ai">नमस्ते! मैं LIA AI हूँ। बोलकर या लिखकर कुछ भी पूछें — या ऊपर <b>API Key</b> बटन से अपनी Gemini API Key सेट करें।</div>
+      </div>
+    </div>
+
+    <!-- History View -->
+    <div id="historyView" style="display:none;">
+      <div class="panel" style="max-height: 68vh;" id="historyList"></div>
+      <button class="save-btn" style="margin-top: 12px;" onclick="clearHistory()">History Clear करें</button>
+    </div>
+
+    <!-- Settings View -->
+    <div id="settingsView" style="display:none;">
+      <div class="panel settings-box" style="max-height: 72vh;">
+        <h3 style="margin-bottom: 12px;">LIA AI Settings</h3>
+        <label for="apiKeyInput">Gemini API Key (Google AI Studio से लें)</label>
+        <input type="password" id="apiKeyInput" placeholder="AIzaSy..." />
+
+        <label for="voiceLangSelect">बोलने की भाषा (Voice Language)</label>
+        <select id="voiceLangSelect">
+          <option value="hi-IN">हिन्दी (Hindi - India)</option>
+          <option value="en-IN">English (India)</option>
+          <option value="en-US">English (US)</option>
+        </select>
+
+        <label for="avatarUrlInput">Avatar Image URL (वैकल्पिक)</label>
+        <input type="text" id="avatarUrlInput" placeholder="https://..." />
+
+        <button class="save-btn" onclick="saveSettings()">Settings Save करें</button>
+      </div>
+    </div>
+
+    <!-- Bottom Navigation -->
+    <nav class="bottom-nav">
+      <button class="nav-item active" id="nav-home" onclick="switchTab('home')">
+        <span>🏠</span>
+        <span>Home</span>
+      </button>
+      <button class="nav-item" id="nav-chat" onclick="focusChat()">
+        <span>💬</span>
+        <span>Chat</span>
+      </button>
+      <button class="orb-btn" onclick="toggleVoice()" title="Voice AI"></button>
+      <button class="nav-item" id="nav-history" onclick="switchTab('history')">
+        <span>🕒</span>
+        <span>History</span>
+      </button>
+      <button class="nav-item" id="nav-settings" onclick="switchTab('settings')">
+        <span>⚙️</span>
+        <span>Settings</span>
+      </button>
+    </nav>
+  </div>
+
+  <script>
+    let currentMode = 'chat';
+    let recognition = null;
+    let isListening = false;
+
+    const STORAGE_KEY = 'lia_ai_settings_v1';
+    const HISTORY_KEY = 'lia_ai_history_v1';
+
+    function getSettings() {
+      try {
+        return JSON.parse(localStorage.getItem(STORAGE_KEY)) || {
+          apiKey: '',
+          lang: 'hi-IN',
+          avatarUrl: ''
+        };
+      } catch {
+        return { apiKey: '', lang: 'hi-IN', avatarUrl: '' };
+      }
+    }
+
+    function saveSettings() {
+      const apiKey = document.getElementById('apiKeyInput').value.trim();
+      const lang = document.getElementById('voiceLangSelect').value;
+      const avatarUrl = document.getElementById('avatarUrlInput').value.trim();
+
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ apiKey, lang, avatarUrl }));
+      applySettingsUI();
+      alert('Settings सेव हो गईं!');
+      switchTab('home');
+    }
+
+    function applySettingsUI() {
+      const s = getSettings();
+      document.getElementById('apiKeyInput').value = s.apiKey || '';
+      document.getElementById('voiceLangSelect').value = s.lang || 'hi-IN';
+      document.getElementById('avatarUrlInput').value = s.avatarUrl || '';
+
+      if (s.avatarUrl) {
+        document.getElementById('avatarImg').src = s.avatarUrl;
+      }
+
+      const badge = document.getElementById('apiStatusBtn');
+      badge.textContent = s.apiKey ? 'API Ready ✓' : 'API Key';
+    }
+
+    function switchTab(tab) {
+      document.getElementById('homeView').style.display = tab === 'home' ? 'block' : 'none';
+      document.getElementById('historyView').style.display = tab === 'history' ? 'block' : 'none';
+      document.getElementById('settingsView').style.display = tab === 'settings' ? 'block' : 'none';
+
+      ['home', 'history', 'settings'].forEach(id => {
+        const el = document.getElementById('nav-' + id);
+        if (el) el.classList.toggle('active', id === tab);
+      });
+
+      if (tab === 'history') renderHistory();
+    }
+
+    function focusChat() {
+      switchTab('home');
+      selectMode('chat');
+      document.getElementById('promptInput').focus();
+    }
+
+    function selectMode(mode) {
+      currentMode = mode;
+      ['chat', 'image', 'write'].forEach(m => {
+        document.getElementById('card-' + m).classList.toggle('active', m === mode);
+      });
+
+      const input = document.getElementById('promptInput');
+      if (mode === 'image') {
+        input.placeholder = 'Describe image or sketch prompt...';
+      } else if (mode === 'write') {
+        input.placeholder = 'Write notes, code, essay, or post...';
+      } else {
+        input.placeholder = 'Ask me anything...';
+      }
+    }
+
+    function appendMessage(role, text, imageUrl = '') {
+      const panel = document.getElementById('liveChatPanel');
+      const div = document.createElement('div');
+      div.className = `msg ${role}`;
+      div.textContent = text;
+
+      if (imageUrl) {
+        const img = document.createElement('img');
+        img.src = imageUrl;
+        img.alt = 'Generated preview';
+        div.appendChild(img);
+      }
+
+      panel.appendChild(div);
+      panel.scrollTop = panel.scrollHeight;
+
+      const history = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+      history.push({ role, text, imageUrl, time: new Date().toLocaleTimeString() });
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(-60)));
+    }
+
+    function renderHistory() {
+      const container = document.getElementById('historyList');
+      const history = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+      if (!history.length) {
+        container.innerHTML = '<div class="msg ai">अभी तक कोई हिस्ट्री नहीं है।</div>';
+        return;
+      }
+      container.innerHTML = '';
+      history.slice().reverse().forEach(item => {
+        const div = document.createElement('div');
+        div.className = `msg ${item.role}`;
+        div.textContent = `[${item.time}] ${item.text}`;
+        container.appendChild(div);
+      });
+    }
+
+    function clearHistory() {
+      localStorage.removeItem(HISTORY_KEY);
+      renderHistory();
+    }
+
+    function speakText(text) {
+      if (!('speechSynthesis' in window)) return;
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text.slice(0, 350));
+      utter.lang = getSettings().lang || 'hi-IN';
+      window.speechSynthesis.speak(utter);
+    }
+
+    function toggleVoice() {
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) {
+        alert('इस ब्राउज़र में Voice Recognition उपलब्ध नहीं है। Chrome में खोलें या टेक्स्ट लिखें।');
+        return;
+      }
+
+      const btn = document.getElementById('micBtn');
+      const status = document.getElementById('micStatus');
+
+      if (isListening && recognition) {
+        recognition.stop();
+        return;
+      }
+
+      recognition = new SpeechRec();
+      recognition.lang = getSettings().lang || 'hi-IN';
+      recognition.interimResults = false;
+
+      recognition.onstart = () => {
+        isListening = true;
+        btn.classList.add('listening');
+        status.textContent = 'Listening...';
+      };
+
+      recognition.onresult = (event) => {
+        const spokenText = event.results[0][0].transcript;
+        document.getElementById('promptInput').value = spokenText;
+        sendPrompt(true);
+      };
+
+      recognition.onerror = () => {
+        status.textContent = 'Tap to Talk';
+      };
+
+      recognition.onend = () => {
+        isListening = false;
+        btn.classList.remove('listening');
+        status.textContent = 'Tap to Talk';
+      };
+
+      recognition.start();
+    }
+
+    async function sendPrompt(fromVoice = false) {
+      const input = document.getElementById('promptInput');
+      const prompt = input.value.trim();
+      if (!prompt) return;
+
+      input.value = '';
+      switchTab('home');
+      appendMessage('user', `[${currentMode.toUpperCase()}] ${prompt}`);
+
+      if (currentMode === 'image') {
+        const previewUrl = `https://api.dicebear.com/9.x/shapes/svg?seed=${encodeURIComponent(prompt)}`;
+        appendMessage(
+          'ai',
+          'इमेज जनरेशन के लिए अपने बैकएंड/इमेज API को कनेक्ट करें। अभी प्रॉम्प्ट के आधार पर एक विज़ुअल प्रीव्यू दिखाया गया है:',
+          previewUrl
+        );
+        return;
+      }
+
+      const { apiKey } = getSettings();
+      if (!apiKey) {
+        appendMessage('ai', 'कृपया पहले Settings में जाकर अपनी Gemini API Key डालें और सेव करें।');
+        return;
+      }
+
+      const thinkingId = 'thinking-' + Date.now();
+      const panel = document.getElementById('liveChatPanel');
+      const loadingDiv = document.createElement('div');
+      loadingDiv.className = 'msg ai';
+      loadingDiv.id = thinkingId;
+      loadingDiv.textContent = 'सोच रहा हूँ...';
+      panel.appendChild(loadingDiv);
+      panel.scrollTop = panel.scrollHeight;
+
+      const systemInstruction =
+        currentMode === 'write'
+          ? 'You are LIA AI, a helpful assistant for writing clean notes, structured content, and code. Reply clearly.'
+          : 'You are LIA AI, a friendly and concise personal assistant. Reply in the user\'s language (Hindi or English).';
+
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemInstruction }] },
+              contents: [{ role: 'user', parts: [{ text: prompt }] }]
+            })
+          }
+        );
+
+        const data = await res.json();
+        document.getElementById(thinkingId)?.remove();
+
+        const reply =
+          data?.candidates?.[0]?.content?.parts?.[0]?.text ||
+          data?.error?.message ||
+          'जवाब प्राप्त नहीं हो सका।';
+
+        appendMessage('ai', reply);
+        if (fromVoice && !data?.error) {
+          speakText(reply);
+        }
+      } catch (err) {
+        document.getElementById(thinkingId)?.remove();
+        appendMessage('ai', 'नेटवर्क या API कॉल में समस्या आई: ' + err.message);
+      }
+    }
+
+    applySettingsUI();
+  </script>
+</body>
+</html>
