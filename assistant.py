@@ -1,0 +1,974 @@
+import time
+import json
+import os
+import subprocess
+import urllib.error
+import urllib.request
+
+MODEL = "gemini-3.1-flash-lite"
+TTS_RATE = 1.0
+SYSTEM_INSTRUCTION = (
+    "तुम एक सहज हिंदी-हिंग्लिश वॉइस असिस्टेंट हो। "
+    "जवाब 1-2 छोटे वाक्यों में बोलचाल की भाषा में दो, बिना बुलेट या इमोजी के, जैसे कोई दोस्त सामने बात कर रहा हो।"
+)
+MAX_HISTORY_TURNS = 2  # आखिरी 4 सवाल-जवाब (8 मैसेज) याद रखेगा
+
+
+def get_api_key() -> str:
+    return os.environ.get("GEMINI_API_KEY", "").strip()
+
+
+def parse_stt_output(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s or s in {"{", "}", "[", "]", "ERROR: ERROR_NO_MATCH", "ERROR_NO_MATCH"}:
+        return ""
+    if s.startswith("{"):
+        try:
+            obj = json.loads(s)
+            if isinstance(obj, dict):
+                return str(obj.get("text") or obj.get("transcript") or "").strip()
+        except json.JSONDecodeError:
+            pass
+    return s
+
+
+def listen() -> str:
+    # SPEAK_BRIDGE_SYNC_ADDED
+    try:
+        if 'process_bridge_queue' in globals():
+            _b_res = process_bridge_queue()
+            if _b_res and _b_res != ['Bridge क्यू में कोई नया एक्शन नहीं था।']:
+                print('[Bridge]', ' | '.join(_b_res))
+    except Exception as _be:
+        print('[Bridge Error]', _be)
+
+    print("\n🎤 बोलिए...", flush=True)
+    try:
+        res = subprocess.run(
+            ["termux-speech-to-text"],
+            capture_output=True,
+            text=True,
+            timeout=35,
+        )
+    except subprocess.TimeoutExpired:
+        print("⚠️ सुनने में समय ज़्यादा लगा, दोबारा कोशिश करें।", flush=True)
+        return ""
+    except FileNotFoundError:
+        print("❌ 'termux-speech-to-text' नहीं मिला। 'pkg install termux-api' चलाएं।", flush=True)
+        return ""
+    return parse_stt_output(res.stdout)
+
+
+def read_notes_summary(query_word: str = "") -> str:
+    notes_path = os.path.expanduser("~/project2/notes.txt")
+    if not os.path.exists(notes_path):
+        return "अभी कोई नोट्स फ़ाइल नहीं मिली है।"
+    with open(notes_path, "r", encoding="utf-8") as nf:
+        lines = [ln.strip() for ln in nf.readlines() if ln.strip()]
+    if not lines:
+        return "आपके नोट्स अभी खाली हैं।"
+    if query_word:
+        matches = [ln for ln in lines if query_word.lower() in ln.lower()]
+        if not matches:
+            return f"'{query_word}' से जुड़ा कोई नोट नहीं मिला।"
+        return "मिलते-जुलते नोट्स: " + "। ".join(matches[-5:])
+    return "आपके हाल के नोट्स: " + "। ".join(lines[-5:])
+
+CLAUDE_VOICE_SYSTEM_PROMPT = (
+    "आप एक शांत, स्पष्ट और मददगार वॉइस असिस्टेंट हैं, जिनका अंदाज़ Claude जैसा स्वाभाविक और संयत है। "
+    "जवाब संक्षिप्त, सीधा और बोलने में आसान रखें—आमतौर पर 2 से 4 छोटे वाक्यों में। "
+    "लंबे निबंध, अनावश्यक दोहराव, इमोजी या भारी Markdown सिंबल से बचें। "
+    "यदि प्रश्न अस्पष्ट हो, तो बिना उपदेश दिए एक छोटा और सीधा स्पष्टीकरण पूछें।"
+)
+
+def apply_claude_voice_style(messages):
+    if not isinstance(messages, list):
+        return messages
+    sys_txt = globals().get("CLAUDE_VOICE_SYSTEM_PROMPT", "").strip()
+    if not sys_txt:
+        return messages
+    if any(isinstance(m, dict) and m.get("role") == "system" and sys_txt in str(m.get("content", "")) for m in messages):
+        return messages
+    return [{"role": "system", "content": sys_txt}] + list(messages)
+
+def speak(text: str) -> None:
+    import re as _sp_re
+    import shutil as _sp_shutil
+    import subprocess as _sp_sub
+
+    if not text:
+        return
+    clean = str(text)
+    clean = _sp_re.sub(r"```.*?```", " कोड स्निपेट दिखाया गया है। ", clean, flags=_sp_re.S)
+    clean = _sp_re.sub(r"[*_`#>-]{1,4}", " ", clean)
+    clean = _sp_re.sub(r"[ \t\r\n]+", " ", clean).strip()
+    if not clean:
+        return
+    if len(clean) > 420:
+        clean = clean[:417].rsplit(" ", 1)[0] + "..."
+
+    if _sp_shutil.which("termux-tts-speak"):
+        try:
+            _sp_sub.run(
+                ["termux-tts-speak", "-e", "com.google.android.tts", "-s", "MUSIC", "-r", "0.96", clean],
+                timeout=35,
+                check=False,
+            )
+        except Exception as _te:
+            print(f"[TTS Error] {_te}", flush=True)
+    else:
+        print("❌ 'termux-tts-speak' नहीं मिला। 'pkg install termux-api' चलाएं।", flush=True)
+def ask_ai(prompt: str, history: list) -> str:
+    api_key = get_api_key()
+
+    deep_triggers = (
+        "विस्तार", "स्टेप", "प्लान", "योजना", "समझाओ", "कोड",
+        "detail", "step", "plan", "explain", "code"
+    )
+    is_deep = any(w in prompt.lower() for w in deep_triggers)
+    max_tokens = 260 if is_deep else 160
+
+    system_prompt = (
+        "तुम एक शांत, समझदार और व्यवस्थित वॉइस असिस्टेंट हो। "
+        "अनावश्यक भूमिका के बिना सीधे काम की बात कहो। "
+        "2 से 3 छोटे वाक्यों में संक्षिप्त और सटीक हिंदी में उत्तर दो। "
+        + live_clock_context()
+    )
+
+    if not api_key:
+        return _fallback_chatgpt("GEMINI_API_KEY सेट नहीं है।") if "_fallback_chatgpt" in globals() else "GEMINI_API_KEY सेट नहीं है।"
+
+    contents = list(history[-12:]) if history else []
+    contents.append({
+        "role": "user",
+        "parts": [{"text": prompt}],
+    })
+
+    model_name = globals().get("MODEL", "gemini-3.5-flash")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+    payload = {
+        "systemInstruction": {
+            "parts": [{"text": system_prompt}],
+        },
+        "contents": contents,
+        "generationConfig": {
+            "temperature": 0.5,
+            "maxOutputTokens": max_tokens,
+        },
+    }
+
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=35) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        candidates = data.get("candidates") or []
+        if not candidates:
+            return "अभी कोई उत्तर नहीं मिला, कृपया फिर से कोशिश करें।"
+        parts = ((candidates[0].get("content") or {}).get("parts")) or []
+        reply = "".join(p.get("text", "") for p in parts).strip()
+        return reply or "खाली उत्तर आया, कृपया सवाल थोड़ा स्पष्ट करें।"
+    except urllib.error.HTTPError as e:
+        return f"सर्वर त्रुटि ({e.code}) आई है, कृपया बाद में प्रयास करें।"
+    except Exception as e:
+        return f"नेटवर्क या API त्रुटि: {e}"
+
+
+def local_clock_reply(user_text: str):
+    from datetime import datetime
+    t = (user_text or "").strip().lower()
+    now = datetime.now().astimezone()
+    if any(k in t for k in ("samay", "time", "kitne baje", "baja", "waqt")):
+        return f"अभी {now.strftime('%I:%M %p')} बज रहे हैं।"
+    if any(k in t for k in ("tarikh", "date", "aaj ka din", "day")):
+        return f"आज {now.strftime('%d %B %Y, %A')} है।"
+
+def live_clock_context() -> str:
+    from datetime import datetime
+    now = datetime.now().astimezone()
+    tz = now.tzname() or "IST"
+    return f"Current date and time: {now.strftime('%d %B %Y, %A, %I:%M %p')} {tz}."
+
+def ask_ai_chatgpt(prompt: str, history: list, model: str = "gpt-6.2-sol") -> str:
+    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if not api_key:
+        return "OPENAI_API_KEY सेट नहीं है।"
+
+    deep_triggers = (
+        "विस्तार", "स्टेप", "प्लान", "योजना", "समझाओ", "कोड",
+        "detail", "step", "plan", "explain", "code"
+    )
+    is_deep = any(w in prompt.lower() for w in deep_triggers)
+    max_tokens = 260 if is_deep else 75
+
+    system_prompt = (
+        "तुम एक शांत, समझदार और व्यवस्थित वॉइस असिस्टेंट हो। "
+        "सीधे काम की बात कहो। स्टेप या प्लान मांगे तो 1, 2, 3 में जवाब दो; "
+        "वरना 2 से 3 छोटे वाक्यों में संक्षिप्त हिंदी में उत्तर दो।"
+    )
+
+    messages = [{"role": "system", "content": system_prompt}]
+    for item in history[-(MAX_HISTORY_TURNS * 2):]:
+        role = "assistant" if item.get("role") == "model" else item.get("role", "user")
+        txt = "".join(p.get("text", "") for p in (item.get("parts") or []))
+        if txt:
+            messages.append({"role": role, "content": txt})
+    messages.append({"role": "user", "content": prompt})
+
+    req = urllib.request.Request(
+        "https://api.openai.com/v1/chat/completions",
+        data=json.dumps({
+            "model": model,
+            "messages": apply_claude_voice_style(messages),
+            "temperature": 0.5,
+            "max_tokens": max_tokens,
+        }).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=35) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        choices = data.get("choices") or []
+        if not choices:
+            return "अभी कोई उत्तर नहीं मिला।"
+        reply = (((choices[0].get("message") or {}).get("content")) or "").strip()
+        return reply or "खाली उत्तर आया।"
+    except urllib.error.HTTPError as e:
+        if e.code == 429:
+            return "अभी OpenAI API कोटा समाप्त हो गया है।"
+        return f"सर्वर त्रुटि ({e.code}) आई है।"
+    except Exception as e:
+        if "timed out" in str(e).lower() or "timeout" in str(e).lower():
+            return "नेटवर्क समय समाप्त हो गया।"
+        return "कनेक्शन में समस्या आई है।"
+
+
+def handle_local_command(text: str):
+    import re as _note_re
+    _raw_txt = str(text).strip()
+    _low_txt = _raw_txt.lower()
+    if text is None:
+        return
+        pass
+    # 12. Weather & Quick Search
+    _w_match = _note_re.match(r"^(?:मौसम|weather)(?:\s+(.+))?$", _raw_txt, flags=_note_re.IGNORECASE)
+    if _w_match:
+        import urllib.request as _w_req
+        import urllib.parse as _w_parse
+        _city = (_w_match.group(1) or "Jansath").strip()
+        _w_url = f"https://wttr.in/{_w_parse.quote(_city)}?format=3"
+        try:
+            _req = _w_req.Request(_w_url, headers={"User-Agent": "Mozilla/5.0"})
+            with _w_req.urlopen(_req, timeout=35) as _resp:
+                _w_out = _resp.read().decode("utf-8", errors="replace").strip()
+            return f"मौसम ({_city}): {_w_out}" if _w_out else f"{_city} के लिए मौसम डेटा नहीं मिला।"
+        except Exception as _we:
+            return f"मौसम जानकारी लाने में समस्या आई: {_we}"
+
+    _s_match = _note_re.match(r"^(?:सर्च करो|खोजो|search)\s+(.+)$", _raw_txt, flags=_note_re.IGNORECASE)
+    if _s_match:
+        import urllib.request as _s_req
+        import urllib.parse as _s_parse
+        import json as _s_json
+        import html as _s_html
+
+        _q = _s_match.group(1).strip()
+        _hdrs = {"User-Agent": "Mozilla/5.0 (Linux; Android 13; Mobile)"}
+
+        def _fetch_json(_url):
+            _req = _s_req.Request(_url, headers=_hdrs)
+            with _s_req.urlopen(_req, timeout=35) as _resp:
+                return _s_json.loads(_resp.read().decode("utf-8", errors="replace"))
+
+        try:
+            # 1. DuckDuckGo Instant Answer
+            _ddg_url = f"https://api.duckduckgo.com/?q={_s_parse.quote(_q)}&format=json&no_html=1&skip_disambig=1"
+            _data = _fetch_json(_ddg_url)
+            _ans = (_data.get("Answer") or "").strip()
+            if _ans:
+                return f"खोज ({_q}): {_ans}"
+
+            _abstract = (_data.get("AbstractText") or "").strip()
+            _heading = (_data.get("Heading") or "").strip()
+            # Filter out obvious non-tech disambiguation quirks when querying tech terms
+            if _abstract and not (len(_q) <= 10 and "Cold War" in _abstract and _q.lower() in {"python", "go", "rust", "java", "c", "ruby"}):
+                _prefix = f"{_heading} — " if _heading else ""
+                return f"खोज ({_q}): {_prefix}{_abstract[:350]}"
+
+            # 2. Wikipedia Summary fallback (great for tech, tools, concepts)
+            for _wiki_lang in ("en", "hi"):
+                _wiki_title = _s_parse.quote(_q.replace(" ", "_"))
+                _wiki_url = f"https://{_wiki_lang}.wikipedia.org/api/rest_v1/page/summary/{_wiki_title}"
+                try:
+                    _wdata = _fetch_json(_wiki_url)
+                    _wext = (_wdata.get("extract") or "").strip()
+                    if _wext and _wdata.get("type") != "disambiguation":
+                        return f"खोज ({_q} [Wiki-{_wiki_lang}]): {_wext[:350]}"
+                except Exception:
+                    continue
+
+            # 3. RelatedTopics from DDG if available
+            for _topic in (_data.get("RelatedTopics") or []):
+                if isinstance(_topic, dict) and _topic.get("Text"):
+                    return f"खोज ({_q}): {_topic['Text'][:300]}"
+                if isinstance(_topic, dict) and isinstance(_topic.get("Topics"), list):
+                    for _sub in _topic["Topics"]:
+                        if isinstance(_sub, dict) and _sub.get("Text"):
+                            return f"खोज ({_q}): {_sub['Text'][:300]}"
+
+            # 4. Lightweight DuckDuckGo HTML web results fallback
+            _html_url = f"https://html.duckduckgo.com/html/?q={_s_parse.quote(_q)}"
+            _hreq = _s_req.Request(_html_url, headers=_hdrs)
+            with _s_req.urlopen(_hreq, timeout=35) as _hresp:
+                _hraw = _hresp.read().decode("utf-8", errors="replace")
+            _links = _note_re.findall(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', _hraw, flags=_note_re.S)
+            _items = []
+            for _href, _title_html in _links[:3]:
+                _clean_t = _s_html.unescape(_note_re.sub(r"<[^>]+>", "", _title_html)).strip()
+                _clean_u = _s_html.unescape(_href).strip()
+                if _clean_t:
+                    _items.append(f"{_clean_t} ({_clean_u})")
+            if _items:
+                return f"वेब परिणाम ({_q}):\n- " + "\n- ".join(_items)
+
+            return f"'{_q}' के लिए कोई संक्षिप्त परिणाम नहीं मिला।"
+        except Exception as _se:
+            return f"सर्च करने में समस्या आई: {_se}"
+
+        _q = _s_match.group(1).strip()
+        _s_url = f"https://api.duckduckgo.com/?q={_s_parse.quote(_q)}&format=json&no_html=1&skip_disambig=1"
+        try:
+            _req = _s_req.Request(_s_url, headers={"User-Agent": "Mozilla/5.0"})
+            with _s_req.urlopen(_req, timeout=35) as _resp:
+                _data = _s_json.loads(_resp.read().decode("utf-8", errors="replace"))
+            _abstract = (_data.get("AbstractText") or "").strip()
+            if _abstract:
+                return f"खोज ({_q}): {_abstract}"
+            for _topic in (_data.get("RelatedTopics") or []):
+                if isinstance(_topic, dict) and _topic.get("Text"):
+                    return f"खोज ({_q}): {_topic['Text']}"
+            return f"'{_q}' के लिए कोई संक्षिप्त परिणाम नहीं मिला।"
+        except Exception as _se:
+            return f"सर्च करने में समस्या आई: {_se}"
+
+    # 13. Reminders & Timers with Termux Notification / Terminal Alert
+    import json as _rem_json
+    import time as _rem_time
+    import shutil as _rem_shutil
+    import subprocess as _rem_sub
+    from pathlib import Path as _rem_Path
+
+    _rem_file = _rem_Path("reminders.json")
+
+    def _load_reminders():
+        if not _rem_file.exists():
+            return []
+        try:
+            _data = _rem_json.loads(_rem_file.read_text(encoding="utf-8"))
+            return _data if isinstance(_data, list) else []
+        except Exception:
+            return []
+
+    def _save_reminders(_items):
+        _rem_file.write_text(_rem_json.dumps(_items, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _fmt_remaining(_sec):
+        _sec = max(0, int(_sec))
+        if _sec < 60:
+            return f"{_sec} सेकंड"
+        _mins, _rem_s = divmod(_sec, 60)
+        if _mins < 60:
+            return f"{_mins} मिनट {_rem_s} सेकंड" if _rem_s else f"{_mins} मिनट"
+        _hrs, _rem_m = divmod(_mins, 60)
+        return f"{_hrs} घंटे {_rem_m} मिनट" if _rem_m else f"{_hrs} घंटे"
+
+    def _trigger_alert(_title, _body):
+        _used = []
+        if _rem_shutil.which("termux-notification"):
+            try:
+                _rem_sub.run(
+                    ["termux-notification", "--title", _title, "--content", _body],
+                    check=False,
+                    timeout=35,
+                )
+                _used.append("termux-notification")
+            except Exception as _ne:
+                _used.append(f"termux-notification-err:{_ne}")
+        if _rem_shutil.which("termux-vibrate"):
+            try:
+                _rem_sub.run(["termux-vibrate", "-d", "400"], check=False, timeout=35)
+                _used.append("termux-vibrate")
+            except Exception:
+                pass
+        if _rem_shutil.which("termux-toast"):
+            try:
+                _rem_sub.run(["termux-toast", f"{_title}: {_body}"], check=False, timeout=35)
+                _used.append("termux-toast")
+            except Exception:
+                pass
+        if not _used:
+            _used.append("terminal-alert")
+        return f"🔔 [ALERT] {_title} — {_body} (via: {', '.join(_used)})\a"
+
+    def _check_due_reminders(_items):
+        _now = _rem_time.time()
+        _alerts = []
+        _changed = False
+        for _it in _items:
+            if _it.get("due_at", _now) <= _now and not _it.get("notified", False):
+                _lbl = _it.get("label", "रिमाइंडर")
+                _alerts.append(_trigger_alert("Project2 रिमाइंडर", f"'{_lbl}' का समय पूरा हो गया!"))
+                _it["notified"] = True
+                _changed = True
+        if _changed:
+            _save_reminders(_items)
+        return _alerts
+
+    if any(k in _low_txt for k in ["रिमाइंडर दिखाओ", "reminders", "reminder list", "टाइमर दिखाओ", "रिमाइंडर चेक"]):
+        _items = _load_reminders()
+        _due_alerts = _check_due_reminders(_items)
+        if not _items:
+            return "कोई सेव किया हुआ रिमाइंडर या टाइमर नहीं मिला।"
+        _now = _rem_time.time()
+        _lines = []
+        for _idx, _it in enumerate(_items, 1):
+            _left = _it.get("due_at", _now) - _now
+            _status = "पूरा हो गया (DUE)" if _left <= 0 else f"बाकी: {_fmt_remaining(_left)}"
+            _lines.append(f"{_idx}. {_it.get('label', 'रिमाइंडर')} — {_status}")
+        _out = "रिमाइंडर / टाइमर सूची:\n" + "\n".join(_lines)
+        if _due_alerts:
+            _out = "\n".join(_due_alerts) + "\n\n" + _out
+        return _out
+
+    if any(k in _low_txt for k in ["रिमाइंडर मिटाओ", "clear reminders", "टाइमर मिटाओ"]):
+        _save_reminders([])
+        return "सभी रिमाइंडर और टाइमर मिटा दिए गए हैं।"
+
+    _t_match = _note_re.match(
+        r"^(?:(\d+)\s*(?:सेकंड|sec|seconds?|मिनट|min|minutes?|घंटे|घंटा|hr|hours?))\s*(?:का\s*टाइमर|बाद\s*रिमाइंडर|रिमाइंडर|टाइमर)?(?:\s+(.+))?$",
+        _raw_txt,
+        flags=_note_re.IGNORECASE,
+    )
+    if not _t_match:
+        _t_match = _note_re.match(
+            r"^(?:रिमाइंडर\s*(?:लगाओ|सेट\s*करो|बनाओ)?|टाइमर\s*(?:लगाओ|सेट\s*करो)?|reminder|timer)\s+(\d+)\s*(?:सेकंड|sec|seconds?|मिनट|min|minutes?|घंटे|घंटा|hr|hours?)(?:\s+(.+))?$",
+            _raw_txt,
+            flags=_note_re.IGNORECASE,
+        )
+
+    if _t_match:
+        _num = int(_t_match.group(1))
+        _full_m = _t_match.group(0).lower()
+        if any(u in _full_m for u in ["घंटे", "घंटा", "hr", "hour"]):
+            _mult = 3600
+            _unit_lbl = "घंटे"
+        elif any(u in _full_m for u in ["सेकंड", "sec", "second"]):
+            _mult = 1
+            _unit_lbl = "सेकंड"
+        else:
+            _mult = 60
+            _unit_lbl = "मिनट"
+
+        _label = (_t_match.group(2) or "टाइमर").strip()
+        _due_at = _rem_time.time() + (_num * _mult)
+        _items = _load_reminders()
+        _due_alerts = _check_due_reminders(_items)
+        _items.append({
+            "label": _label,
+            "duration_sec": _num * _mult,
+            "due_at": _due_at,
+            "created_at": _rem_time.time(),
+            "notified": False,
+        })
+        _save_reminders(_items)
+        _msg = f"रिमाइंडर सेट हो गया: '{_label}' — {_num} {_unit_lbl} बाद।"
+        return ("\n".join(_due_alerts) + "\n" + _msg) if _due_alerts else _msg
+
+        return None
+    # 11. Termux Clipboard
+    if any(k in _low_txt for k in ["क्लिपबोर्ड दिखाओ", "clipboard dikhao", "show clipboard", "clipboard"]):
+        import subprocess as _clip_sp
+        try:
+            _res = _clip_sp.run(["termux-clipboard-get"], capture_output=True, text=True, timeout=35)
+            if _res.returncode == 0:
+                _val = _res.stdout.strip()
+                return f"क्लिपबोर्ड: {_val}" if _val else "क्लिपबोर्ड खाली है।"
+            return "क्लिपबोर्ड पढ़ने में समस्या आई। (क्या termux-api इंस्टॉल है?)"
+        except FileNotFoundError:
+            return "termux-clipboard-get उपलब्ध नहीं है (termux-api इंस्टॉल करें)।"
+        except Exception as _ce:
+            return f"क्लिपबोर्ड त्रुटि: {_ce}"
+
+    _clip_set = _note_re.match(r"^(?:क्लिपबोर्ड में लिखो|clipboard me likho|copy)\s+(.+)$", _raw_txt, flags=_note_re.IGNORECASE)
+    if _clip_set:
+        import subprocess as _clip_sp
+        _c_text = _clip_set.group(1).strip()
+        try:
+            _res = _clip_sp.run(["termux-clipboard-set", _c_text], capture_output=True, text=True, timeout=35)
+            if _res.returncode == 0:
+                return f"क्लिपबोर्ड में कॉपी हो गया: {_c_text}"
+            return "क्लिपबोर्ड में लिखने में समस्या आई। (क्या termux-api इंस्टॉल है?)"
+        except FileNotFoundError:
+            return "termux-clipboard-set उपलब्ध नहीं है (termux-api इंस्टॉल करें)।"
+        except Exception as _ce:
+            return f"क्लिपबोर्ड त्रुटि: {_ce}"
+
+        return None
+    # 10. Quick Notes / To-Do
+    _note_match = _note_re.match(r"^(?:नोट लिखो|note likho|note)\s+(.+)$", _raw_txt, flags=_note_re.IGNORECASE)
+    if _note_match:
+        _note_text = _note_match.group(1).strip()
+        from pathlib import Path as _NotePath
+        _npath = _NotePath("notes.txt")
+        with _npath.open("a", encoding="utf-8") as _nf:
+            _nf.write(_note_text + "\n")
+        return f"नोट सेव हो गया: {_note_text}"
+
+    if any(k in _low_txt for k in ["नोट्स दिखाओ", "notes dikhao", "show notes", "mere notes"]):
+        from pathlib import Path as _NotePath
+        _npath = _NotePath("notes.txt")
+        if not _npath.exists() or not _npath.read_text(encoding="utf-8").strip():
+            return "अभी कोई नोट सेव नहीं है।"
+        _lines = [ln.strip() for ln in _npath.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        _formatted = "\n".join(f"{i+1}. {ln}" for i, ln in enumerate(_lines))
+        return f"आपके नोट्स:\n{_formatted}"
+
+    if any(k in _low_txt for k in ["नोट्स मिटाओ", "नोट्स क्लियर करो", "clear notes", "delete notes"]):
+        from pathlib import Path as _NotePath
+        _npath = _NotePath("notes.txt")
+        if _npath.exists():
+            _npath.unlink()
+        return "सभी सेव किए गए नोट्स मिटा दिए गए हैं।"
+
+        return None
+    low = str(text).strip().lower()
+    if not low:
+        return None
+
+    import subprocess as _sp
+
+    # 1. Volume controls
+    _has_vol = ("volume" in low) or ("वॉल्यूम" in low) or ("वोल्यूम" in low) or ("awaaz" in low) or ("आवाज़" in low)
+    if _has_vol:
+        _is_down = any(k in low for k in ["kam", "down", "low", "कम"])
+        _is_up = any(k in low for k in ["tez", "tej", "badhao", "zyada", "high", "up", "max", "तेज", "तेज़", "बढ़ाओ"])
+        try:
+            if _is_down and not _is_up:
+                _r = _sp.run(["termux-volume", "music", "4"], capture_output=True, text=True)
+                return "मीडिया वॉल्यूम कम कर दिया गया है।" if _r.returncode == 0 else "वॉल्यूम नहीं बदला जा सका। कृपया देखें कि Termux:API इंस्टॉल हो।"
+            if _is_up:
+                _r = _sp.run(["termux-volume", "music", "12"], capture_output=True, text=True)
+                return "मीडिया वॉल्यूम बढ़ा दिया गया है।" if _r.returncode == 0 else "वॉल्यूम नहीं बदला जा सका। कृपया देखें कि Termux:API इंस्टॉल हो।"
+        except Exception:
+            return "वॉल्यूम नहीं बदला जा सका। कृपया देखें कि Termux:API इंस्टॉल हो।"
+
+    # 2. Brightness controls
+    _has_bright = ("brightness" in low) or ("ब्राइटनेस" in low) or ("चमक" in low)
+    if _has_bright:
+        _is_down = any(k in low for k in ["kam", "down", "low", "कम"])
+        _is_up = any(k in low for k in ["tez", "tej", "badhao", "zyada", "high", "up", "max", "तेज", "तेज़", "बढ़ाओ"])
+        try:
+            if _is_down and not _is_up:
+                _r = _sp.run(["termux-brightness", "70"], capture_output=True, text=True)
+                return "स्क्रीन ब्राइटनेस कम कर दी गई है।" if _r.returncode == 0 else "ब्राइटनेस नहीं बदली जा सकी। कृपया देखें कि Termux:API इंस्टॉल हो।"
+            if _is_up:
+                _r = _sp.run(["termux-brightness", "210"], capture_output=True, text=True)
+                return "स्क्रीन ब्राइटनेस बढ़ा दी गई है।" if _r.returncode == 0 else "ब्राइटनेस नहीं बदली जा सकी। कृपया देखें कि Termux:API इंस्टॉल हो।"
+        except Exception:
+            return "ब्राइटनेस नहीं बदली जा सकी। कृपया देखें कि Termux:API इंस्टॉल हो।"
+
+    # 3. Torch / Flashlight
+    _has_torch = (
+        ("torch" in low)
+        or ("flashlight" in low)
+        or ("flash light" in low)
+        or ("टॉर्च" in low)
+        or ("फ्लैशलाइट" in low)
+    )
+    if _has_torch:
+        _is_off = ("off" in low) or ("band" in low) or ("बंद" in low)
+        _state = "off" if _is_off else "on"
+        try:
+            _tres = _sp.run(["termux-torch", _state], capture_output=True, text=True)
+            if _tres.returncode == 0:
+                return "टॉर्च बंद कर दी गई है।" if _is_off else "टॉर्च चालू कर दी गई है।"
+        except Exception:
+            pass
+        return "टॉर्च नहीं बदली जा सकी। कृपया देखें कि Termux:API इंस्टॉल हो।"
+
+    # 4. Wi-Fi
+    _has_wifi = ("wifi" in low) or ("wi-fi" in low) or ("वाईफाई" in low) or ("वाई-फाई" in low)
+    if _has_wifi:
+        _is_off = ("off" in low) or ("band" in low) or ("बंद" in low)
+        _wflag = "false" if _is_off else "true"
+        try:
+            _wres = _sp.run(["termux-wifi-enable", _wflag], capture_output=True, text=True)
+            if _wres.returncode == 0:
+                return "वाई-फाई बंद कर दिया गया है।" if _is_off else "वाई-फाई चालू कर दिया गया है।"
+        except Exception:
+            pass
+        return "वाई-फाई नहीं बदला जा सका। कृपया देखें कि Termux:API इंस्टॉल हो।"
+
+    # 5. Bluetooth
+    _has_bt = ("bluetooth" in low) or ("ब्लूटूथ" in low)
+    if _has_bt:
+        _is_off = ("off" in low) or ("band" in low) or ("बंद" in low)
+        return "ब्लूटूथ बंद करने के लिए क्विक सेटिंग्स पैनल का उपयोग करें।" if _is_off else "ब्लूटूथ चालू करने के लिए क्विक सेटिंग्स पैनल का उपयोग करें।"
+
+    # 6. Open common apps
+    _open_words = ["open", "kholo", "launch", "start", "खोलो", "चालू"]
+    if any(_ow in low for _ow in _open_words):
+        _apps = {
+            "youtube": (("com.google.android.youtube",), "यूट्यूब"),
+            "यूट्यूब": (("com.google.android.youtube",), "यूट्यूब"),
+            "whatsapp": (("com.whatsapp", "com.whatsapp.w4b"), "व्हाट्सएप"),
+            "व्हाट्सएप": (("com.whatsapp", "com.whatsapp.w4b"), "व्हाट्सएप"),
+            "instagram": (("com.instagram.android",), "इंस्टाग्राम"),
+            "इंस्टाग्राम": (("com.instagram.android",), "इंस्टाग्राम"),
+            "chrome": (("com.android.chrome",), "क्रोम"),
+            "क्रोम": (("com.android.chrome",), "क्रोम"),
+            "camera": (("com.android.camera2", "com.android.camera", "com.google.android.GoogleCamera", "com.oplus.camera", "com.motorola.camera3", "com.xiaomi.camera", "com.transsion.camera"), "कैमरा"),
+            "कैमरा": (("com.android.camera2", "com.android.camera", "com.google.android.GoogleCamera", "com.oplus.camera", "com.motorola.camera3", "com.xiaomi.camera", "com.transsion.camera"), "कैमरा"),
+            "settings": (("com.android.settings",), "सेटिंग्स"),
+            "setting": (("com.android.settings",), "सेटिंग्स"),
+            "सेटिंग्स": (("com.android.settings",), "सेटिंग्स"),
+            "सेटिंग": (("com.android.settings",), "सेटिंग्स"),
+            "gallery": (("com.google.android.apps.photos", "com.android.gallery3d", "com.sec.android.gallery3d", "com.miui.gallery", "com.oneplus.gallery"), "गैलरी"),
+            "photos": (("com.google.android.apps.photos", "com.android.gallery3d"), "गैलरी"),
+            "गैलरी": (("com.google.android.apps.photos", "com.android.gallery3d", "com.sec.android.gallery3d", "com.miui.gallery", "com.oneplus.gallery"), "गैलरी"),
+            "फोटो": (("com.google.android.apps.photos", "com.android.gallery3d"), "गैलरी"),
+            "फ़ोटो": (("com.google.android.apps.photos", "com.android.gallery3d"), "गैलरी"),
+        }
+        for _key, (_pkgs, _label) in _apps.items():
+            if _key in low:
+                for _pkg in _pkgs:
+                    try:
+                        _ares = _sp.run(
+                            ["am", "start", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", _pkg],
+                            capture_output=True,
+                            text=True,
+                        )
+                        if _ares.returncode == 0:
+                            return f"{_label} खोल दिया गया है।"
+                    except Exception:
+                        pass
+                return f"{_label} नहीं खोला जा सका (ऐप इंस्टॉल नहीं मिला या अनुमति नहीं है)।"
+
+    # 7. Current time & date
+    _has_date = any(k in low for k in ["tarikh", "तारीख", "date", "aaj ka din", "आज की तारीख"])
+    if _has_date and not any(k in low for k in ["timer", "alarm", "अलार्म"]):
+        import datetime as _dt
+        _now = _dt.datetime.now().astimezone()
+        return f"आज {_now.strftime('%d %B %Y, %A')} है।"
+
+    _has_time = any(k in low for k in ["time", "समय", "टाइम", "बजे", "samay"])
+    if _has_time and not any(k in low for k in ["timer", "alarm", "अलार्म"]):
+        import datetime as _dt
+        _now = _dt.datetime.now().astimezone()
+        return f"अभी {_now.strftime('%I:%M %p')} हुआ है।"
+
+    _has_date = any(k in low for k in ["date", "तारीख", "तारीक़", "डेट", "आज कौन सा दिन", "आज का दिन"])
+    if _has_date:
+        import datetime as _dt
+        _now = _dt.datetime.now()
+        _days = {
+            "Monday": "सोमवार",
+            "Tuesday": "मंगलवार",
+            "Wednesday": "बुधवार",
+            "Thursday": "गुरुवार",
+            "Friday": "शुक्रवार",
+            "Saturday": "शनिवार",
+            "Sunday": "रविवार",
+        }
+        _day_hi = _days.get(_now.strftime("%A"), _now.strftime("%A"))
+        return f"आज {_day_hi}, {_now.strftime('%d-%m-%Y')} है।"
+
+    # 8. Battery status
+    _has_bat = any(k in low for k in ["battery", "बैटरी", "चार्ज", "charge"])
+    if _has_bat:
+        import json as _json
+        try:
+            _bres = _sp.run(["termux-battery-status"], capture_output=True, text=True)
+            if _bres.returncode == 0 and _bres.stdout.strip():
+                _bdata = _json.loads(_bres.stdout)
+                _pct = _bdata.get("percentage")
+                _status = str(_bdata.get("status", "")).lower()
+                _charging_txt = " (चार्ज हो रहा है)" if "charg" in _status else ""
+                if _pct is not None:
+                    return f"बैटरी {_pct}% है{_charging_txt}।"
+        except Exception:
+            pass
+        try:
+            _cap_path = Path("/sys/class/power_supply/battery/capacity")
+            if _cap_path.exists():
+                _cap = _cap_path.read_text(encoding="utf-8").strip()
+                if _cap.isdigit():
+                    return f"बैटरी {_cap}% है।"
+        except Exception:
+            pass
+        return "बैटरी की जानकारी नहीं मिल सकी। कृपया देखें कि Termux:API इंस्टॉल हो।"
+
+    # 9. Claude-style Artifacts / Live Preview & Code Check
+    if any(k in low for k in ["check code", "कोड चेक करो", "syntax check", "सिंटैक्स चेक"]):
+        try:
+            _cres = _sp.run(["python3", "-m", "py_compile", "assistant.py"], capture_output=True, text=True)
+            if _cres.returncode == 0:
+                return "कोड चेक पूरा: assistant.py में कोई सिंटैक्स त्रुटि नहीं है।"
+            return f"सिंटैक्स त्रुटि मिली: {_cres.stderr.strip()}"
+        except Exception as _e:
+            return f"कोड चेक नहीं हो सका: {_e}"
+
+    if any(k in low for k in ["preview html", "वेब प्रीव्यू", "artifact preview", "लाइव प्रीव्यू"]):
+        from pathlib import Path as _ArtifactPath
+        _art_dir = _ArtifactPath("artifacts")
+        _art_dir.mkdir(exist_ok=True)
+        _html_file = _art_dir / "preview.html"
+        _sample_html = """<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Artifact Preview</title>
+  <style>
+    body { font-family: sans-serif; background: #0f172a; color: #f8fafc; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
+    .card { background: #1e293b; padding: 24px; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.4); max-width: 360px; text-align: center; }
+    h1 { color: #38bdf8; margin-bottom: 8px; }
+    p { color: #cbd5e1; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Live Preview तैयार है</h1>
+    <p>यह फ़ाइल ~/project2/artifacts/preview.html से लोड हुई है।</p>
+  </div>
+</body>
+</html>"""
+        _html_file.write_text(_sample_html, encoding="utf-8")
+        try:
+            _sp.run(["termux-open", str(_html_file.resolve())], capture_output=True, text=True)
+        except Exception:
+            pass
+        return f"लाइव प्रीव्यू फ़ाइल तैयार हो गई है: {_html_file}"
+
+    return None
+
+
+
+import threading as _bg_rem_threading
+import json as _bg_rem_json
+import time as _bg_rem_time
+import shutil as _bg_rem_shutil
+import subprocess as _bg_rem_sub
+from pathlib import Path as _bg_rem_Path
+
+_BG_REM_LOCK = _bg_rem_threading.Lock()
+_BG_REM_STARTED = False
+
+def _bg_load_reminders(_path):
+    if not _path.exists():
+        return []
+    try:
+        _d = _bg_rem_json.loads(_path.read_text(encoding="utf-8"))
+        return _d if isinstance(_d, list) else []
+    except Exception:
+        return []
+
+def _bg_save_reminders(_path, _items):
+    _path.write_text(_bg_rem_json.dumps(_items, ensure_ascii=False, indent=2), encoding="utf-8")
+
+def _bg_emit_alert(_title, _body):
+    _used = []
+    if _bg_rem_shutil.which("termux-notification"):
+        try:
+            _bg_rem_sub.run(["termux-notification", "--title", _title, "--content", _body], check=False, timeout=35)
+            _used.append("termux-notification")
+        except Exception:
+            pass
+    if _bg_rem_shutil.which("termux-vibrate"):
+        try:
+            _bg_rem_sub.run(["termux-vibrate", "-d", "400"], check=False, timeout=35)
+            _used.append("termux-vibrate")
+        except Exception:
+            pass
+    if _bg_rem_shutil.which("termux-toast"):
+        try:
+            _bg_rem_sub.run(["termux-toast", f"{_title}: {_body}"], check=False, timeout=35)
+            _used.append("termux-toast")
+        except Exception:
+            pass
+    if not _used:
+        _used.append("terminal-alert")
+    print(f"\n🔔 [AUTO ALERT] {_title} — {_body} (via: {', '.join(_used)})\a", flush=True)
+
+def _reminder_watcher_loop(_poll_sec=2.0):
+    _rpath = _bg_rem_Path("reminders.json")
+    # AUTO_BRIDGE_SYNC_ADDED
+    try:
+        if 'process_bridge_queue' in globals():
+            _b_res = process_bridge_queue()
+            if _b_res and _b_res != ['Bridge क्यू में कोई नया एक्शन नहीं था।']:
+                print('[Bridge]', ' | '.join(_b_res))
+    except Exception as _be:
+        print('[Bridge Error]', _be)
+
+    while True:
+        try:
+            with _BG_REM_LOCK:
+                _items = _bg_load_reminders(_rpath)
+                _now = _bg_rem_time.time()
+                _changed = False
+                for _it in _items:
+                    if isinstance(_it, dict) and _it.get("due_at", _now + 1) <= _now and not _it.get("notified", False):
+                        _lbl = _it.get("label", "रिमाइंडर")
+                        _bg_emit_alert("Project2 रिमाइंडर", f"'{_lbl}' का समय पूरा हो गया!")
+                        _it["notified"] = True
+                        _changed = True
+                if _changed:
+                    _bg_save_reminders(_rpath, _items)
+        except Exception:
+            pass
+        _bg_rem_time.sleep(_poll_sec)
+
+def start_reminder_watcher(_poll_sec=2.0):
+    global _BG_REM_STARTED
+    if _BG_REM_STARTED:
+        return
+    _BG_REM_STARTED = True
+    _t = _bg_rem_threading.Thread(target=_reminder_watcher_loop, args=(_poll_sec,), daemon=True, name="ReminderWatcher")
+    _t.start()
+
+def save_and_run_artifact(text: str):
+    if not text or not isinstance(text, str):
+        return None
+    import re as _art_re
+    m = _art_re.search(r"```(?:html|htm)\s*\n([\s\S]*?)```", text, _art_re.IGNORECASE)
+    if not m:
+        return None
+    html_code = m.group(1).strip()
+    from pathlib import Path as _art_Path
+    art_dir = _art_Path("artifacts")
+    art_dir.mkdir(parents=True, exist_ok=True)
+    out_file = art_dir / "preview.html"
+    out_file.write_text(html_code, encoding="utf-8")
+    try:
+        import subprocess as _sp, shutil as _sh
+        if _sh.which("termux-open"):
+            _sp.run(["termux-open", str(out_file.resolve())], capture_output=True, text=True, timeout=35)
+    except Exception:
+        pass
+    return f"आर्टिफैक्ट सेव हो गया: {out_file}"
+
+def main() -> None:
+    start_reminder_watcher()
+    empty_streak = 0
+    empty_streak = 0
+    history = []
+    speak("नमस्ते, मैं तैयार हूँ। बोलिए।")
+    while True:
+        user_text = listen()
+        if not user_text:
+            continue
+
+        print(f"आप: {user_text}", flush=True)
+        cmd = user_text.lower().strip()
+        if cmd in {"बंद करो", "रुको", "exit", "stop", "bye"}:
+            speak("ठीक है, फिर मिलते हैं।")
+            break
+        if cmd in {"नई बात", "भूल जाओ", "reset", "clear"}:
+            history.clear()
+            speak("ठीक है, पिछली बात साफ़ कर दी।")
+            continue
+
+        local_ans = handle_local_command(user_text.strip())
+        answer = local_ans if local_ans else ask_ai(user_text, history)
+        if not local_ans and answer and "save_and_run_artifact" in globals():
+            try:
+                _art_msg = save_and_run_artifact(answer)
+                if _art_msg:
+                    print(f"[आर्टिफैक्ट]: {_art_msg}", flush=True)
+            except Exception as _art_err:
+                print(f"[आर्टिफैक्ट त्रुटि]: {_art_err}", flush=True)
+        if not answer:
+            answer = "अभी उत्तर नहीं मिल पाया, कृपया फिर से कोशिश करें।"
+        print(f"असिस्टेंट: {answer}", flush=True)
+        speak(answer)
+
+
+if __name__ == "__main__":
+    main()
+
+
+import json as _bridge_json
+from pathlib import Path as _BridgePath
+
+def process_bridge_queue(
+    bridge_file: str = "artifacts/maya_bridge.json",
+    notes_file: str = "local_notes.txt",
+    consume: bool = True,
+):
+    import json as _bridge_json
+    from datetime import datetime as _BridgeDt
+    from pathlib import Path as _BridgePath
+
+    bp = _BridgePath(bridge_file)
+    if not bp.exists():
+        return ["Bridge फ़ाइल नहीं मिली।"]
+    try:
+        data = _bridge_json.loads(bp.read_text(encoding="utf-8"))
+    except Exception as e:
+        return [f"Bridge JSON पढ़ने में त्रुटि: {e}"]
+
+    events = data if isinstance(data, list) else data.get("queue", [])
+    if not events:
+        return ["Bridge क्यू में कोई नया एक्शन नहीं था।"]
+
+    results = []
+    for item in events:
+        etype = item.get("type", "")
+        payload = item.get("payload", {})
+
+        if etype == "note_add":
+            note_txt = str(payload.get("text", "")).strip()
+            if note_txt:
+                with open(notes_file, "a", encoding="utf-8") as f:
+                    f.write(note_txt + "\n")
+                results.append(f"Note synced: {note_txt}")
+
+        elif etype == "reminder_add":
+            rem_txt = str(payload.get("text", "")).strip()
+            if rem_txt and "handle_local_command" in globals():
+                out = handle_local_command(f"reminder {rem_txt}")
+                results.append(out or f"Reminder queued: {rem_txt}")
+            elif rem_txt:
+                results.append(f"Reminder queued: {rem_txt}")
+
+        elif etype == "search":
+            q = str(payload.get("query", "")).strip()
+            if q:
+                results.append(f"Search synced: {q}")
+
+    if consume and results:
+        _BridgePath("backup").mkdir(parents=True, exist_ok=True)
+        with open("backup/processed_bridge.jsonl", "a", encoding="utf-8") as af:
+            af.write(_bridge_json.dumps({
+                "processed_at": _BridgeDt.now().isoformat(),
+                "count": len(events),
+                "events": events,
+            }, ensure_ascii=False) + "\n")
+        bp.write_text("[]\n", encoding="utf-8")
+
+    return results or ["Bridge क्यू में कोई नया एक्शन नहीं था।"]
+if __name__ == "__main__":
+    _bridge_msgs = process_bridge_queue()
+    if _bridge_msgs:
+        print("[Bridge]", " | ".join(_bridge_msgs))
