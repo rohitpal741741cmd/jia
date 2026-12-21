@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+backup/
+artifacts/
+local_custom.json
+local_notes.txt
+reminders.json
+maya_bridge.json
