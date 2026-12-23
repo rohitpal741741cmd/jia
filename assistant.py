@@ -1019,6 +1019,18 @@ def main() -> None:
                             answer = f"नंबर {_sn_idx} का कोई पेंडिंग रिमाइंडर नहीं मिला।"
                         else:
                             answer = f"रिमाइंडर {_mins} मिनट के लिए स्नूज़ हो गया: {_snoozed.get('text', '')}"
+            _raw_text = (user_text or "").strip()
+            _add_note_match = re.match(
+                r"^(?:add\s+note|note\s+likho|note)\s+(.+)$",
+                _raw_text,
+                flags=re.IGNORECASE,
+            )
+            if _add_note_match and not _norm_cmd.startswith(("notes me ", "note batao")):
+                _saved_note = add_local_note(_add_note_match.group(1))
+                if _saved_note:
+                    answer = f"नोट सेव हो गया: {_saved_note}"
+                else:
+                    answer = "कृपया सेव करने के लिए नोट का टेक्स्ट बोलें।"
             print(f"असिस्टेंट: {answer}", flush=True)
             speak(answer)
     except KeyboardInterrupt:
@@ -1308,6 +1320,21 @@ def snooze_reminder(index: int, minutes: int = 15, reminders_file: str = "remind
         encoding="utf-8",
     )
     return target
+
+
+def add_local_note(text: str, notes_file: str = "local_notes.txt") -> str:
+    from datetime import datetime as _NoteDt
+    from pathlib import Path as _NotePath
+
+    clean = " ".join((text or "").strip().split())
+    if not clean:
+        return ""
+    np = _NotePath(notes_file)
+    stamp = _NoteDt.now().strftime("%Y-%m-%d %H:%M")
+    line = f"[{stamp}] {clean}\n"
+    with np.open("a", encoding="utf-8") as f:
+        f.write(line)
+    return clean
 
 if __name__ == "__main__":
     main()
