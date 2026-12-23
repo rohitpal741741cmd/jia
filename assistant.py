@@ -1019,7 +1019,8 @@ def main() -> None:
                             answer = f"नंबर {_sn_idx} का कोई पेंडिंग रिमाइंडर नहीं मिला।"
                         else:
                             answer = f"रिमाइंडर {_mins} मिनट के लिए स्नूज़ हो गया: {_snoozed.get('text', '')}"
-            _raw_text = (user_text or "").strip()
+            _split_cmds = _split_chained_commands(user_text)
+            _raw_text = _split_cmds[0] if _split_cmds else (user_text or "").strip()
             _add_note_match = re.match(
                 r"^(?:add\s+note|note\s+likho|note)\s+(.+)$",
                 _raw_text,
@@ -1355,6 +1356,28 @@ def get_recent_notes(notes_file: str = "local_notes.txt", limit: int = 5):
         return []
     lines = [line.strip() for line in np.read_text(encoding="utf-8").splitlines() if line.strip()]
     return lines[-limit:]
+
+
+def _split_chained_commands(text: str):
+    """Split a single spoken transcript into separate commands on known command boundaries."""
+    import re as _sp_re
+
+    s = " ".join((text or "").strip().split())
+    if not s:
+        return []
+    boundary = _sp_re.compile(
+        r"(?i)(?<=\s)(?=("
+        r"search\s+notes\b|find\s+note\b|notes\s+me\b|"
+        r"notes\s+batao\b|note\s+batao\b|mere\s+notes\s+batao\b|"
+        r"notes\s+padho\b|recent\s+notes\b|"
+        r"reminders\s+batao\b|reminder\s+batao\b|mere\s+reminders\s+batao\b|"
+        r"pending\s+reminders\b|clear\s+done\s+reminders\b|done\s+reminders\s+saaf\s+karo\b|"
+        r"snooze\s+reminder\b|delete\s+reminder\b|"
+        r"add\s+note\b|note\s+likho\b"
+        r"))"
+    )
+    parts = [part.strip(" ,.;|") for part in boundary.split(s)]
+    return [part for part in parts if part]
 
 if __name__ == "__main__":
     main()
