@@ -1476,46 +1476,74 @@ def execute_chained_voice_commands(user_text: str):
 
 
 
-def _normalize_llm_reply(result):
-    """Resolve coroutine return values and extract text from tuple responses."""
+def _sync_history_target(target_history, updated_history):
+    """Sync updated history list in-place and to module globals if present."""
+    if not isinstance(updated_history, list):
+        return target_history
+
+    if isinstance(target_history, list) and target_history is not updated_history:
+        target_history.clear()
+        target_history.extend(updated_history)
+        synced = target_history
+    else:
+        synced = updated_history
+
+    g = globals()
+    for name in ("history", "chat_history"):
+        cur = g.get(name)
+        if isinstance(cur, list) and cur is not synced:
+            cur.clear()
+            cur.extend(synced)
+        elif name in g:
+            g[name] = synced
+    return synced
+
+def _normalize_llm_reply(result, target_history=None, return_history: bool = False):
+    """Resolve coroutine return values, sync tuple history, and extract text."""
     import asyncio as _aio
     import inspect as _insp
 
     if _insp.isawaitable(result):
         try:
-            loop = _aio.get_running_loop()
+            _aio.get_running_loop()
         except RuntimeError:
             result = _aio.run(result)
         else:
-            # Fallback if called inside an already-running event loop
             import concurrent.futures as _cf
             with _cf.ThreadPoolExecutor(max_workers=1) as _ex:
                 result = _ex.submit(_aio.run, result).result()
 
+    synced_history = target_history
     if isinstance(result, tuple):
         if not result:
-            return ""
+            return ("", synced_history) if return_history else ""
         first = result[0]
-        if isinstance(first, str):
-            return first
-        for item in result:
-            if isinstance(item, str) and item.strip():
-                return item
-        return "" if first is None else str(first)
+        reply_text = first if isinstance(first, str) else ("" if first is None else str(first))
+        if len(result) >= 2 and isinstance(result[1], list):
+            synced_history = _sync_history_target(target_history, result[1])
+        elif not isinstance(first, str):
+            for item in result:
+                if isinstance(item, str) and item.strip():
+                    reply_text = item
+                    break
+        return (reply_text, synced_history) if return_history else reply_text
 
-    return "" if result is None else str(result)
-
-def _call_llm_reply_fn(reply_fn, prompt: str, history=None, system_prompt=None):
-    """Invoke a normal LLM reply callable safely across 1-arg or extra-arg signatures."""
+    reply_text = "" if result is None else str(result)
+    return (reply_text, synced_history) if return_history else reply_text
+def _call_llm_reply_fn(reply_fn, prompt: str, history=None, system_prompt=None, return_history: bool = False):
+    """Invoke a normal LLM reply callable safely across signatures and sync tuple history."""
     import inspect as _insp
 
     if not callable(reply_fn):
-        return _normalize_llm_reply(None)
+        return (None, history) if return_history else None
+
+    def _finish(raw_res):
+        return _normalize_llm_reply(raw_res, target_history=history, return_history=return_history)
 
     try:
         sig = _insp.signature(reply_fn)
     except (TypeError, ValueError):
-        return _normalize_llm_reply(reply_fn(prompt))
+        return _finish(reply_fn(prompt))
 
     params = sig.parameters
     has_var_kw = any(
@@ -1534,13 +1562,12 @@ def _call_llm_reply_fn(reply_fn, prompt: str, history=None, system_prompt=None):
             elif prm.default is _insp.Parameter.empty:
                 kwargs[name] = ""
         elif prm.default is _insp.Parameter.empty and name not in {"self", "cls"}:
-            # First required positional slot if named non-standardly (e.g. `msg`)
             if not kwargs:
                 kwargs[name] = prompt
 
     if kwargs:
         try:
-            return _normalize_llm_reply(reply_fn(**kwargs))
+            return _finish(reply_fn(**kwargs))
         except TypeError:
             pass
 
@@ -1560,17 +1587,16 @@ def _call_llm_reply_fn(reply_fn, prompt: str, history=None, system_prompt=None):
             else:
                 args.append(None)
         try:
-            return _normalize_llm_reply(reply_fn(*args))
+            return _finish(reply_fn(*args))
         except TypeError:
             pass
 
     if has_var_kw and history is not None:
         try:
-            return _normalize_llm_reply(reply_fn(prompt, history=history))
+            return _finish(reply_fn(prompt, history=history))
         except TypeError:
             pass
-    return _normalize_llm_reply(reply_fn(prompt))
-
+    return _finish(reply_fn(prompt))
 def plan_chained_voice_input(user_text: str, normal_reply_fn=None, history=None, system_prompt=None):
     """Split chained input; run local commands in order and route unmatched segments to normal_reply_fn."""
     raw = (user_text or "").strip()
