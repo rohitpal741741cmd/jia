@@ -1,3 +1,4 @@
+import re
 import time
 import json
 import os
@@ -109,15 +110,44 @@ def speak(text: str) -> None:
 
     if _sp_shutil.which("termux-tts-speak"):
         try:
-            _sp_sub.run(
+            res = _sp_sub.run(
                 ["termux-tts-speak", "-e", "com.google.android.tts", "-s", "MUSIC", "-r", "0.96", clean],
                 timeout=35,
                 check=False,
             )
+            if res.returncode != 0:
+                _sp_sub.run(
+                    ["termux-tts-speak", "-s", "MUSIC", "-r", "0.96", clean],
+                    timeout=35,
+                    check=False,
+                )
+        except _sp_sub.TimeoutExpired:
+            print("[TTS Timeout] बोलने में ज़्यादा समय लगा, टेक्स्ट आउटपुट ही रखा गया।", flush=True)
         except Exception as _te:
             print(f"[TTS Error] {_te}", flush=True)
     else:
         print("❌ 'termux-tts-speak' नहीं मिला। 'pkg install termux-api' चलाएं।", flush=True)
+def _offline_ai_fallback(prompt: str, reason: str = "") -> str:
+    if "local_clock_reply" in globals():
+        clk = local_clock_reply(prompt)
+        if clk:
+            return f"(ऑफ़लाइन) {clk}"
+    if any(k in prompt.lower() for k in ["नोट", "notes", "note"]):
+        if "read_notes_summary" in globals():
+            summary = read_notes_summary(prompt)
+            if summary:
+                return f"(ऑफ़लाइन) {summary}"
+    if "_fallback_chatgpt" in globals():
+        try:
+            alt = _fallback_chatgpt(prompt)
+            if alt:
+                return alt
+        except Exception:
+            pass
+    msg = "अभी इंटरनेट नहीं है, इसलिए AI जवाब नहीं मिल सका। समय, नोट्स या रिमाइंडर ऑफ़लाइन चल सकते हैं।"
+    return f"{msg} ({reason})" if reason else msg
+
+
 def ask_ai(prompt: str, history: list) -> str:
     api_key = get_api_key()
 
@@ -174,8 +204,12 @@ def ask_ai(prompt: str, history: list) -> str:
         reply = "".join(p.get("text", "") for p in parts).strip()
         return reply or "खाली उत्तर आया, कृपया सवाल थोड़ा स्पष्ट करें।"
     except urllib.error.HTTPError as e:
+        if "_offline_ai_fallback" in globals():
+            return _offline_ai_fallback(prompt, f"HTTP {e.code}")
         return f"सर्वर त्रुटि ({e.code}) आई है, कृपया बाद में प्रयास करें।"
     except Exception as e:
+        if "_offline_ai_fallback" in globals():
+            return _offline_ai_fallback(prompt, str(e))
         return f"नेटवर्क या API त्रुटि: {e}"
 
 
@@ -244,10 +278,14 @@ def ask_ai_chatgpt(prompt: str, history: list, model: str = "gpt-6.2-sol") -> st
         reply = (((choices[0].get("message") or {}).get("content")) or "").strip()
         return reply or "खाली उत्तर आया।"
     except urllib.error.HTTPError as e:
+        if "_offline_ai_fallback" in globals():
+            return _offline_ai_fallback(prompt, f"OpenAI HTTP {e.code}")
         if e.code == 429:
             return "अभी OpenAI API कोटा समाप्त हो गया है।"
         return f"सर्वर त्रुटि ({e.code}) आई है।"
     except Exception as e:
+        if "_offline_ai_fallback" in globals():
+            return _offline_ai_fallback(prompt, str(e))
         if "timed out" in str(e).lower() or "timeout" in str(e).lower():
             return "नेटवर्क समय समाप्त हो गया।"
         return "कनेक्शन में समस्या आई है।"
@@ -263,26 +301,42 @@ def handle_local_command(text: str):
     # 12. Weather & Quick Search
     _w_match = _note_re.match(r"^(?:मौसम|weather)(?:\s+(.+))?$", _raw_txt, flags=_note_re.IGNORECASE)
     if _w_match:
+        import socket as _w_sock
         import urllib.request as _w_req
         import urllib.parse as _w_parse
         _city = (_w_match.group(1) or "Jansath").strip()
+        try:
+            _w_sock.create_connection(("wttr.in", 443), timeout=2.5).close()
+        except OSError:
+            return f"इंटरनेट नहीं है — ऑफ़लाइन मोड में {_city} का मौसम उपलब्ध नहीं है।"
         _w_url = f"https://wttr.in/{_w_parse.quote(_city)}?format=3"
         try:
-            _req = _w_req.Request(_w_url, headers={"User-Agent": "Mozilla/5.0"})
-            with _w_req.urlopen(_req, timeout=35) as _resp:
-                _w_out = _resp.read().decode("utf-8", errors="replace").strip()
+            _req = _w_req.Request(_w_url, headers={"User-Agent": "curl/7.88.1"})
+            with _w_req.urlopen(_req, timeout=12) as _resp:
+                _w_raw = _resp.read().decode("utf-8", errors="replace").strip()
+            if "<html" in _w_raw.lower() or "<!doctype" in _w_raw.lower():
+                _m = _note_re.search(r'class="term-container"[^>]*>([^<]+)<', _w_raw)
+                _w_out = _m.group(1).strip() if _m else ""
+            else:
+                _w_out = _note_re.sub(r"<[^>]+>", "", _w_raw).strip()
             return f"मौसम ({_city}): {_w_out}" if _w_out else f"{_city} के लिए मौसम डेटा नहीं मिला।"
         except Exception as _we:
             return f"मौसम जानकारी लाने में समस्या आई: {_we}"
 
     _s_match = _note_re.match(r"^(?:सर्च करो|खोजो|search)\s+(.+)$", _raw_txt, flags=_note_re.IGNORECASE)
     if _s_match:
+        import socket as _s_sock
         import urllib.request as _s_req
         import urllib.parse as _s_parse
         import json as _s_json
         import html as _s_html
 
         _q = _s_match.group(1).strip()
+        try:
+            _s_sock.create_connection(("api.duckduckgo.com", 443), timeout=2.5).close()
+        except OSError:
+            return f"इंटरनेट नहीं है — ऑफ़लाइन मोड में '{_q}' की सर्च उपलब्ध नहीं है।"
+
         _hdrs = {"User-Agent": "Mozilla/5.0 (Linux; Android 13; Mobile)"}
 
         def _fetch_json(_url):
@@ -870,42 +924,63 @@ def save_and_run_artifact(text: str):
 
 def main() -> None:
     start_reminder_watcher()
-    empty_streak = 0
-    empty_streak = 0
     history = []
-    speak("नमस्ते, मैं तैयार हूँ। बोलिए।")
-    while True:
-        user_text = listen()
-        if not user_text:
-            continue
+    try:
+        speak("नमस्ते, मैं तैयार हूँ। बोलिए।")
+        while True:
+            user_text = listen()
+            if not user_text:
+                continue
 
-        print(f"आप: {user_text}", flush=True)
-        cmd = user_text.lower().strip()
-        if cmd in {"बंद करो", "रुको", "exit", "stop", "bye"}:
-            speak("ठीक है, फिर मिलते हैं।")
-            break
-        if cmd in {"नई बात", "भूल जाओ", "reset", "clear"}:
-            history.clear()
-            speak("ठीक है, पिछली बात साफ़ कर दी।")
-            continue
+            print(f"आप: {user_text}", flush=True)
+            cmd = user_text.lower().strip()
+            if cmd in {"बंद करो", "रुको", "exit", "stop", "bye"}:
+                speak("ठीक है, फिर मिलते हैं।")
+                break
+            if cmd in {"नई बात", "भूल जाओ", "reset", "clear"}:
+                history.clear()
+                speak("ठीक है, पिछली बात साफ़ कर दी।")
+                continue
 
-        local_ans = handle_local_command(user_text.strip())
-        answer = local_ans if local_ans else ask_ai(user_text, history)
-        if not local_ans and answer and "save_and_run_artifact" in globals():
-            try:
-                _art_msg = save_and_run_artifact(answer)
-                if _art_msg:
-                    print(f"[आर्टिफैक्ट]: {_art_msg}", flush=True)
-            except Exception as _art_err:
-                print(f"[आर्टिफैक्ट त्रुटि]: {_art_err}", flush=True)
-        if not answer:
-            answer = "अभी उत्तर नहीं मिल पाया, कृपया फिर से कोशिश करें।"
-        print(f"असिस्टेंट: {answer}", flush=True)
-        speak(answer)
-
-
-if __name__ == "__main__":
-    main()
+            local_ans = handle_local_command(user_text.strip())
+            answer = local_ans if local_ans else ask_ai(user_text, history)
+            if not local_ans and answer and "save_and_run_artifact" in globals():
+                try:
+                    _art_msg = save_and_run_artifact(answer)
+                    if _art_msg:
+                        print(f"[आर्टिफैक्ट]: {_art_msg}", flush=True)
+                except Exception as _art_err:
+                    print(f"[आर्टिफैक्ट त्रुटि]: {_art_err}", flush=True)
+            if not answer:
+                answer = "अभी उत्तर नहीं मिल पाया, कृपया फिर से कोशिश करें।"
+            _norm_cmd = " ".join((user_text or "").lower().split())
+            if _norm_cmd in {"reminders batao", "reminder batao", "mere reminders batao", "pending reminders"}:
+                _pending = get_pending_reminders()
+                if not _pending:
+                    answer = "कोई पेंडिंग रिमाइंडर नहीं है।"
+                else:
+                    _lines = [f"{i+1}. {r.get('text', '')}" for i, r in enumerate(_pending)]
+                    answer = "आपके पेंडिंग रिमाइंडर्स: " + "; ".join(_lines)
+            _norm_cmd = " ".join((user_text or "").lower().split())
+            _rem_done_match = re.match(r"^(?:reminder\s+(\d+)\s+done|done\s+(\d+))$", _norm_cmd)
+            if _rem_done_match:
+                _rem_idx = int(_rem_done_match.group(1) or _rem_done_match.group(2))
+                _done_item = mark_reminder_done(_rem_idx)
+                if _done_item is None:
+                    answer = f"नंबर {_rem_idx} का कोई पेंडिंग रिमाइंडर नहीं मिला।"
+                else:
+                    answer = f"रिमाइंडर पूरा हो गया: {_done_item.get('text', '')}"
+            elif _norm_cmd in {"reminders batao", "reminder batao", "mere reminders batao", "pending reminders"}:
+                _pending = get_pending_reminders()
+                if not _pending:
+                    answer = "कोई पेंडिंग रिमाइंडर नहीं है।"
+                else:
+                    _lines = [f"{i+1}. {r.get('text', '')}" for i, r in enumerate(_pending)]
+                    answer = "आपके पेंडिंग रिमाइंडर्स: " + "; ".join(_lines)
+            print(f"असिस्टेंट: {answer}", flush=True)
+            speak(answer)
+    except KeyboardInterrupt:
+        print("\nबॉट बंद हो रहा है।", flush=True)
 
 
 import json as _bridge_json
@@ -946,11 +1021,36 @@ def process_bridge_queue(
 
         elif etype == "reminder_add":
             rem_txt = str(payload.get("text", "")).strip()
-            if rem_txt and "handle_local_command" in globals():
-                out = handle_local_command(f"reminder {rem_txt}")
-                results.append(out or f"Reminder queued: {rem_txt}")
-            elif rem_txt:
-                results.append(f"Reminder queued: {rem_txt}")
+            if rem_txt:
+                rem_path = _BridgePath("reminders.json")
+                try:
+                    existing = _bridge_json.loads(rem_path.read_text(encoding="utf-8"))
+                    if not isinstance(existing, list):
+                        existing = []
+                except Exception:
+                    existing = []
+                norm_txt = " ".join(rem_txt.lower().split())
+                already_pending = any(
+                    isinstance(r, dict)
+                    and not r.get("done", False)
+                    and " ".join(str(r.get("text", "")).lower().split()) == norm_txt
+                    for r in existing
+                )
+                if not already_pending:
+                    existing.append({
+                        "text": rem_txt,
+                        "created_at": _BridgeDt.now().isoformat(timespec="seconds"),
+                        "done": False,
+                    })
+                rem_path.write_text(
+                    _bridge_json.dumps(existing, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                if "handle_local_command" in globals():
+                    out = handle_local_command(f"reminder {rem_txt}")
+                    results.append(out or f"Reminder saved: {rem_txt}")
+                else:
+                    results.append(f"Reminder saved: {rem_txt}")
 
         elif etype == "search":
             q = str(payload.get("query", "")).strip()
@@ -965,10 +1065,75 @@ def process_bridge_queue(
                 "count": len(events),
                 "events": events,
             }, ensure_ascii=False) + "\n")
+        try:
+            from datetime import datetime as _b_dt
+            import shutil as _b_shutil
+            _b_dir = bp.parent / "bridge_backups"
+            _b_dir.mkdir(parents=True, exist_ok=True)
+            _b_stamp = _b_dt.now().strftime("%Y%m%d_%H%M%S")
+            _b_snap = _b_dir / f"{bp.stem}_{_b_stamp}.json"
+            _b_shutil.copy2(bp, _b_snap)
+            _b_files = sorted(_b_dir.glob(f"{bp.stem}_*.json"))
+            for _old in _b_files[:-20]:
+                _old.unlink(missing_ok=True)
+        except Exception as _b_err:
+            print(f"[Bridge Backup Warning] {_b_err}", flush=True)
         bp.write_text("[]\n", encoding="utf-8")
 
     return results or ["Bridge क्यू में कोई नया एक्शन नहीं था।"]
+
+
+
+def get_pending_reminders(reminders_file: str = "reminders.json"):
+    import json as _rem_json
+    from pathlib import Path as _RemPath
+    rp = _RemPath(reminders_file)
+    if not rp.exists():
+        return []
+    try:
+        items = _rem_json.loads(rp.read_text(encoding="utf-8"))
+        if not isinstance(items, list):
+            return []
+        return [r for r in items if isinstance(r, dict) and not r.get("done", False)]
+    except Exception:
+        return []
+
+
+def mark_reminder_done(index: int, reminders_file: str = "reminders.json"):
+    import json as _rem_json
+    from datetime import datetime as _RemDt
+    from pathlib import Path as _RemPath
+
+    rp = _RemPath(reminders_file)
+    if not rp.exists():
+        return None
+    try:
+        items = _rem_json.loads(rp.read_text(encoding="utf-8"))
+        if not isinstance(items, list):
+            return None
+    except Exception:
+        return None
+
+    pending_indices = [
+        i for i, r in enumerate(items)
+        if isinstance(r, dict) and not r.get("done", False)
+    ]
+    if index < 1 or index > len(pending_indices):
+        return None
+
+    target = items[pending_indices[index - 1]]
+    target["done"] = True
+    target["done_at"] = _RemDt.now().isoformat(timespec="seconds")
+    rp.write_text(
+        _rem_json.dumps(items, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return target
+
 if __name__ == "__main__":
+    main()
     _bridge_msgs = process_bridge_queue()
     if _bridge_msgs:
         print("[Bridge]", " | ".join(_bridge_msgs))
+
+
