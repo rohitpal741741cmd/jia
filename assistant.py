@@ -980,6 +980,20 @@ def main() -> None:
                 else:
                     _lines = [f"{i+1}. {r.get('text', '')}" for i, r in enumerate(_pending)]
                     answer = "आपके पेंडिंग रिमाइंडर्स: " + "; ".join(_lines)
+            _rem_del_match = re.match(r"^(?:delete\s+reminder\s+(\S+)|reminder\s+(\S+)\s+delete)$", _norm_cmd)
+            if _rem_del_match:
+                _del_idx = _parse_reminder_index(_rem_del_match.group(1) or _rem_del_match.group(2))
+                if _del_idx is None:
+                    answer = "कृपया हटाने के लिए सही रिमाइंडर नंबर बोलें (जैसे: delete reminder 1 या delete reminder one)।"
+                else:
+                    _removed = delete_reminder(_del_idx)
+                    if _removed is None:
+                        answer = f"नंबर {_del_idx} का कोई पेंडिंग रिमाइंडर नहीं मिला।"
+                    else:
+                        answer = f"रिमाइंडर हटा दिया गया: {_removed.get('text', '')}"
+            elif _norm_cmd in {"clear done reminders", "done reminders saaf karo", "clear completed reminders"}:
+                _cleared = clear_done_reminders()
+                answer = f"{_cleared} पूरे हो चुके रिमाइंडर हटा दिए गए।" if _cleared else "हटाने के लिए कोई पूरा हुआ रिमाइंडर नहीं है।"
             print(f"असिस्टेंट: {answer}", flush=True)
             speak(answer)
     except KeyboardInterrupt:
@@ -1147,6 +1161,60 @@ def _parse_reminder_index(token: str):
     if t.isdigit():
         return int(t)
     return _REM_WORD_NUMS.get(t)
+
+
+def delete_reminder(index: int, reminders_file: str = "reminders.json"):
+    import json as _rem_json
+    from pathlib import Path as _RemPath
+
+    if index is None or index < 1:
+        return None
+    rp = _RemPath(reminders_file)
+    if not rp.exists():
+        return None
+    try:
+        items = _rem_json.loads(rp.read_text(encoding="utf-8"))
+        if not isinstance(items, list):
+            return None
+    except Exception:
+        return None
+
+    pending_indices = [
+        i for i, r in enumerate(items)
+        if isinstance(r, dict) and not r.get("done", False)
+    ]
+    if index > len(pending_indices):
+        return None
+
+    removed = items.pop(pending_indices[index - 1])
+    rp.write_text(
+        _rem_json.dumps(items, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return removed
+
+def clear_done_reminders(reminders_file: str = "reminders.json") -> int:
+    import json as _rem_json
+    from pathlib import Path as _RemPath
+
+    rp = _RemPath(reminders_file)
+    if not rp.exists():
+        return 0
+    try:
+        items = _rem_json.loads(rp.read_text(encoding="utf-8"))
+        if not isinstance(items, list):
+            return 0
+    except Exception:
+        return 0
+
+    kept = [r for r in items if not (isinstance(r, dict) and r.get("done", False))]
+    removed_count = len(items) - len(kept)
+    if removed_count:
+        rp.write_text(
+            _rem_json.dumps(kept, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    return removed_count
 
 if __name__ == "__main__":
     main()
