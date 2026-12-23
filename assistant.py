@@ -962,11 +962,13 @@ def main() -> None:
                     _lines = [f"{i+1}. {r.get('text', '')}" for i, r in enumerate(_pending)]
                     answer = "आपके पेंडिंग रिमाइंडर्स: " + "; ".join(_lines)
             _norm_cmd = " ".join((user_text or "").lower().split())
-            _rem_done_match = re.match(r"^(?:reminder\s+(\d+)\s+done|done\s+(\d+))$", _norm_cmd)
+            _rem_done_match = re.match(r"^(?:reminder\s+(\S+)\s+done|done\s+(\S+))$", _norm_cmd)
             if _rem_done_match:
-                _rem_idx = int(_rem_done_match.group(1) or _rem_done_match.group(2))
+                _rem_idx = _parse_reminder_index(_rem_done_match.group(1) or _rem_done_match.group(2))
                 _done_item = mark_reminder_done(_rem_idx)
-                if _done_item is None:
+                if _rem_idx is None:
+                    answer = "कृपया रिमाइंडर का सही नंबर बोलें (जैसे: reminder 1 done या reminder one done)।"
+                elif _done_item is None:
                     answer = f"नंबर {_rem_idx} का कोई पेंडिंग रिमाइंडर नहीं मिला।"
                 else:
                     answer = f"रिमाइंडर पूरा हो गया: {_done_item.get('text', '')}"
@@ -1129,6 +1131,21 @@ def mark_reminder_done(index: int, reminders_file: str = "reminders.json"):
         encoding="utf-8",
     )
     return target
+
+
+_REM_WORD_NUMS = {
+    "1": 1, "one": 1, "ek": 1, "एक": 1, "वन": 1,
+    "2": 2, "two": 2, "do": 2, "दो": 2, "टू": 2,
+    "3": 3, "three": 3, "teen": 3, "तीन": 3, "थ्री": 3,
+    "4": 4, "four": 4, "char": 4, "चार": 4, "फोर": 4,
+    "5": 5, "five": 5, "paanch": 5, "panch": 5, "पांच": 5, "पाँच": 5, "फाइव": 5,
+}
+
+def _parse_reminder_index(token: str):
+    t = (token or "").strip().lower()
+    if t.isdigit():
+        return int(t)
+    return _REM_WORD_NUMS.get(t)
 
 if __name__ == "__main__":
     main()
