@@ -1347,6 +1347,9 @@ def add_local_note(text: str, notes_file: str = "local_notes.txt") -> str:
 def get_recent_notes(notes_file: str = "local_notes.txt", limit: int = 5):
     from pathlib import Path as _NotePath
 
+    if isinstance(notes_file, int) and not isinstance(notes_file, bool):
+        limit = notes_file
+        notes_file = "local_notes.txt"
     np = _NotePath(notes_file)
     if not np.exists():
         return []
