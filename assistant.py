@@ -1039,7 +1039,10 @@ def main() -> None:
                 else:
                     _formatted = [f"{i+1}. {txt}" for i, txt in enumerate(_recent)]
                     answer = "आपके हाल के नोट्स: " + " | ".join(_formatted)
-            _chained_ans = execute_chained_voice_commands(user_text)
+            _chained_ans = plan_chained_voice_input(
+                user_text,
+                normal_reply_fn=lambda q: ask_gemini(q) if "ask_gemini" in globals() else answer,
+            )
             if _chained_ans is not None:
                 answer = _chained_ans
             print(f"असिस्टेंट: {answer}", flush=True)
@@ -1467,6 +1470,36 @@ def execute_chained_voice_commands(user_text: str):
         if res is not None:
             answers.append(res)
     return " | ".join(answers) if answers else None
+
+
+def plan_chained_voice_input(user_text: str, normal_reply_fn=None):
+    """Split chained input; run local commands in order and route unmatched segments to normal_reply_fn."""
+    raw = (user_text or "").strip()
+    if not raw:
+        return None
+
+    parts = _split_chained_commands(raw) or [raw]
+    local_results = []
+    unmatched_parts = []
+
+    for part in parts:
+        norm = " ".join(part.lower().split())
+        res = _run_local_command_once(part, norm)
+        if res is not None:
+            local_results.append(res)
+        else:
+            unmatched_parts.append(part)
+
+    if not local_results:
+        return None
+
+    if unmatched_parts and callable(normal_reply_fn):
+        fallback_prompt = " ".join(unmatched_parts).strip()
+        fallback_ans = normal_reply_fn(fallback_prompt)
+        if fallback_ans:
+            local_results.append(str(fallback_ans).strip())
+
+    return " | ".join(local_results)
 
 if __name__ == "__main__":
     main()
