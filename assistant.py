@@ -1041,7 +1041,7 @@ def main() -> None:
                     answer = "आपके हाल के नोट्स: " + " | ".join(_formatted)
             _chained_ans = plan_chained_voice_input(
                 user_text,
-                normal_reply_fn=lambda q: ask_gemini(q) if "ask_gemini" in globals() else answer,
+                normal_reply_fn=ask_ai,
             )
             if _chained_ans is not None:
                 answer = _chained_ans
