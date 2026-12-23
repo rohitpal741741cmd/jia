@@ -994,6 +994,31 @@ def main() -> None:
             elif _norm_cmd in {"clear done reminders", "done reminders saaf karo", "clear completed reminders"}:
                 _cleared = clear_done_reminders()
                 answer = f"{_cleared} पूरे हो चुके रिमाइंडर हटा दिए गए।" if _cleared else "हटाने के लिए कोई पूरा हुआ रिमाइंडर नहीं है।"
+            _note_search_match = re.match(r"^(?:search notes|find note|notes me)\s+(.+)$", _norm_cmd)
+            if _note_search_match:
+                _q = _note_search_match.group(1).strip()
+                _hits = search_notes(_q)
+                if not _hits:
+                    answer = f"'{_q}' से जुड़ा कोई नोट नहीं मिला।"
+                else:
+                    answer = f"मिले नोट्स ({len(_hits)}): " + " | ".join(_hits)
+            else:
+                _rem_snooze_match = re.match(
+                    r"^(?:snooze reminder\s+(\S+)|reminder\s+(\S+)\s+snooze)(?:\s+(\d+))?$",
+                    _norm_cmd,
+                )
+                if _rem_snooze_match:
+                    _tok = _rem_snooze_match.group(1) or _rem_snooze_match.group(2)
+                    _mins = int(_rem_snooze_match.group(3) or 15)
+                    _sn_idx = _parse_reminder_index(_tok)
+                    if _sn_idx is None:
+                        answer = "कृपया स्नूज़ के लिए सही रिमाइंडर नंबर बोलें (जैसे: snooze reminder 1 या snooze reminder one 30)।"
+                    else:
+                        _snoozed = snooze_reminder(_sn_idx, minutes=_mins)
+                        if _snoozed is None:
+                            answer = f"नंबर {_sn_idx} का कोई पेंडिंग रिमाइंडर नहीं मिला।"
+                        else:
+                            answer = f"रिमाइंडर {_mins} मिनट के लिए स्नूज़ हो गया: {_snoozed.get('text', '')}"
             print(f"असिस्टेंट: {answer}", flush=True)
             speak(answer)
     except KeyboardInterrupt:
@@ -1215,6 +1240,74 @@ def clear_done_reminders(reminders_file: str = "reminders.json") -> int:
             encoding="utf-8",
         )
     return removed_count
+
+
+def search_notes(query: str, notes_file: str = "local_notes.txt", limit: int = 5):
+    import json as _note_json
+    from pathlib import Path as _NotePath
+
+    q = (query or "").strip().lower()
+    if not q:
+        return []
+    hits = []
+
+    txt_path = _NotePath(notes_file)
+    if txt_path.exists():
+        for line in txt_path.read_text(encoding="utf-8").splitlines():
+            s = line.strip()
+            if s and q in s.lower():
+                hits.append(s)
+                if len(hits) >= limit:
+                    return hits
+
+    json_path = _NotePath("notes.json")
+    if json_path.exists():
+        try:
+            data = _note_json.loads(json_path.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                for item in data:
+                    txt = item.get("text", "") if isinstance(item, dict) else str(item)
+                    if q in txt.lower():
+                        hits.append(txt.strip())
+                        if len(hits) >= limit:
+                            break
+        except Exception:
+            pass
+    return hits
+
+def snooze_reminder(index: int, minutes: int = 15, reminders_file: str = "reminders.json"):
+    import json as _rem_json
+    from datetime import datetime as _RemDt, timedelta as _RemTd
+    from pathlib import Path as _RemPath
+
+    if index is None or index < 1:
+        return None
+    rp = _RemPath(reminders_file)
+    if not rp.exists():
+        return None
+    try:
+        items = _rem_json.loads(rp.read_text(encoding="utf-8"))
+        if not isinstance(items, list):
+            return None
+    except Exception:
+        return None
+
+    pending_indices = [
+        i for i, r in enumerate(items)
+        if isinstance(r, dict) and not r.get("done", False)
+    ]
+    if index > len(pending_indices):
+        return None
+
+    target = items[pending_indices[index - 1]]
+    snooze_until = (_RemDt.now() + _RemTd(minutes=minutes)).isoformat(timespec="seconds")
+    target["snoozed_until"] = snooze_until
+    target["snooze_count"] = int(target.get("snooze_count", 0)) + 1
+    rp.write_text(
+        _rem_json.dumps(items, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return target
 
 if __name__ == "__main__":
     main()
