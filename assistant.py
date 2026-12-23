@@ -965,13 +965,14 @@ def main() -> None:
             _rem_done_match = re.match(r"^(?:reminder\s+(\S+)\s+done|done\s+(\S+))$", _norm_cmd)
             if _rem_done_match:
                 _rem_idx = _parse_reminder_index(_rem_done_match.group(1) or _rem_done_match.group(2))
-                _done_item = mark_reminder_done(_rem_idx)
                 if _rem_idx is None:
                     answer = "कृपया रिमाइंडर का सही नंबर बोलें (जैसे: reminder 1 done या reminder one done)।"
-                elif _done_item is None:
-                    answer = f"नंबर {_rem_idx} का कोई पेंडिंग रिमाइंडर नहीं मिला।"
                 else:
-                    answer = f"रिमाइंडर पूरा हो गया: {_done_item.get('text', '')}"
+                    _done_item = mark_reminder_done(_rem_idx)
+                    if _done_item is None:
+                        answer = f"नंबर {_rem_idx} का कोई पेंडिंग रिमाइंडर नहीं मिला।"
+                    else:
+                        answer = f"रिमाइंडर पूरा हो गया: {_done_item.get('text', '')}"
             elif _norm_cmd in {"reminders batao", "reminder batao", "mere reminders batao", "pending reminders"}:
                 _pending = get_pending_reminders()
                 if not _pending:
