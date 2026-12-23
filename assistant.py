@@ -1031,6 +1031,13 @@ def main() -> None:
                     answer = f"नोट सेव हो गया: {_saved_note}"
                 else:
                     answer = "कृपया सेव करने के लिए नोट का टेक्स्ट बोलें।"
+            if _norm_cmd in {"notes batao", "note batao", "mere notes batao", "notes padho", "recent notes"}:
+                _recent = get_recent_notes()
+                if not _recent:
+                    answer = "अभी कोई लोकल नोट सेव नहीं है।"
+                else:
+                    _formatted = [f"{i+1}. {txt}" for i, txt in enumerate(_recent)]
+                    answer = "आपके हाल के नोट्स: " + " | ".join(_formatted)
             print(f"असिस्टेंट: {answer}", flush=True)
             speak(answer)
     except KeyboardInterrupt:
@@ -1335,6 +1342,16 @@ def add_local_note(text: str, notes_file: str = "local_notes.txt") -> str:
     with np.open("a", encoding="utf-8") as f:
         f.write(line)
     return clean
+
+
+def get_recent_notes(notes_file: str = "local_notes.txt", limit: int = 5):
+    from pathlib import Path as _NotePath
+
+    np = _NotePath(notes_file)
+    if not np.exists():
+        return []
+    lines = [line.strip() for line in np.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return lines[-limit:]
 
 if __name__ == "__main__":
     main()
