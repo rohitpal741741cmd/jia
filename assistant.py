@@ -1475,17 +1475,47 @@ def execute_chained_voice_commands(user_text: str):
 
 
 
+
+def _normalize_llm_reply(result):
+    """Resolve coroutine return values and extract text from tuple responses."""
+    import asyncio as _aio
+    import inspect as _insp
+
+    if _insp.isawaitable(result):
+        try:
+            loop = _aio.get_running_loop()
+        except RuntimeError:
+            result = _aio.run(result)
+        else:
+            # Fallback if called inside an already-running event loop
+            import concurrent.futures as _cf
+            with _cf.ThreadPoolExecutor(max_workers=1) as _ex:
+                result = _ex.submit(_aio.run, result).result()
+
+    if isinstance(result, tuple):
+        if not result:
+            return ""
+        first = result[0]
+        if isinstance(first, str):
+            return first
+        for item in result:
+            if isinstance(item, str) and item.strip():
+                return item
+        return "" if first is None else str(first)
+
+    return "" if result is None else str(result)
+
 def _call_llm_reply_fn(reply_fn, prompt: str, history=None, system_prompt=None):
     """Invoke a normal LLM reply callable safely across 1-arg or extra-arg signatures."""
     import inspect as _insp
 
     if not callable(reply_fn):
-        return None
+        return _normalize_llm_reply(None)
 
     try:
         sig = _insp.signature(reply_fn)
     except (TypeError, ValueError):
-        return reply_fn(prompt)
+        return _normalize_llm_reply(reply_fn(prompt))
 
     params = sig.parameters
     has_var_kw = any(
@@ -1510,7 +1540,7 @@ def _call_llm_reply_fn(reply_fn, prompt: str, history=None, system_prompt=None):
 
     if kwargs:
         try:
-            return reply_fn(**kwargs)
+            return _normalize_llm_reply(reply_fn(**kwargs))
         except TypeError:
             pass
 
@@ -1530,16 +1560,16 @@ def _call_llm_reply_fn(reply_fn, prompt: str, history=None, system_prompt=None):
             else:
                 args.append(None)
         try:
-            return reply_fn(*args)
+            return _normalize_llm_reply(reply_fn(*args))
         except TypeError:
             pass
 
     if has_var_kw and history is not None:
         try:
-            return reply_fn(prompt, history=history)
+            return _normalize_llm_reply(reply_fn(prompt, history=history))
         except TypeError:
             pass
-    return reply_fn(prompt)
+    return _normalize_llm_reply(reply_fn(prompt))
 
 def plan_chained_voice_input(user_text: str, normal_reply_fn=None, history=None, system_prompt=None):
     """Split chained input; run local commands in order and route unmatched segments to normal_reply_fn."""
