@@ -1039,6 +1039,9 @@ def main() -> None:
                 else:
                     _formatted = [f"{i+1}. {txt}" for i, txt in enumerate(_recent)]
                     answer = "आपके हाल के नोट्स: " + " | ".join(_formatted)
+            _chained_ans = execute_chained_voice_commands(user_text)
+            if _chained_ans is not None:
+                answer = _chained_ans
             print(f"असिस्टेंट: {answer}", flush=True)
             speak(answer)
     except KeyboardInterrupt:
@@ -1378,6 +1381,92 @@ def _split_chained_commands(text: str):
     )
     parts = [part.strip(" ,.;|") for part in boundary.split(s)]
     return [part for part in parts if part]
+
+
+def _run_local_command_once(cmd_text: str, norm_cmd: str):
+    """Execute one local reminder/note command if matched; return answer str or None."""
+    import re as _cmd_re
+
+    raw = (cmd_text or "").strip()
+    norm = (norm_cmd or " ".join(raw.lower().split())).strip()
+    if not raw and not norm:
+        return None
+
+    m_done = _cmd_re.match(r"^(?:reminder\s+(\S+)\s+done|done\s+(\S+))$", norm)
+    if m_done:
+        idx = _parse_reminder_index(m_done.group(1) or m_done.group(2))
+        if idx is None:
+            return "कृपया रिमाइंडर का सही नंबर बोलें (जैसे: reminder 1 done या reminder one done)।"
+        done_item = mark_reminder_done(idx)
+        if done_item is None:
+            return f"नंबर {idx} का कोई पेंडिंग रिमाइंडर नहीं मिला।"
+        return f"रिमाइंडर पूरा हो गया: {done_item.get('text', '')}"
+
+    if norm in {"reminders batao", "reminder batao", "mere reminders batao", "pending reminders"}:
+        pending = get_pending_reminders()
+        if not pending:
+            return "कोई पेंडिंग रिमाइंडर नहीं है।"
+        parts = [f"{i+1}. {r.get('text', '')}" for i, r in enumerate(pending)]
+        return "पेंडिंग रिमाइंडर्स: " + " | ".join(parts)
+
+    m_del = _cmd_re.match(r"^(?:delete\s+reminder\s+(\S+)|reminder\s+(\S+)\s+delete)$", norm)
+    if m_del:
+        idx = _parse_reminder_index(m_del.group(1) or m_del.group(2))
+        if idx is None:
+            return "कृपया हटाने के लिए सही रिमाइंडर नंबर बोलें (जैसे: delete reminder 1 या delete reminder one)।"
+        removed = delete_reminder(idx)
+        if removed is None:
+            return f"नंबर {idx} का कोई पेंडिंग रिमाइंडर नहीं मिला।"
+        return f"रिमाइंडर हटा दिया गया: {removed.get('text', '')}"
+
+    if norm in {"clear done reminders", "done reminders saaf karo", "clear completed reminders"}:
+        cleared = clear_done_reminders()
+        return f"{cleared} पूरे हो चुके रिमाइंडर हटा दिए गए।" if cleared else "हटाने के लिए कोई पूरा हुआ रिमाइंडर नहीं है।"
+
+    m_sn = _cmd_re.match(r"^(?:snooze\s+reminder\s+(\S+)|reminder\s+(\S+)\s+snooze)(?:\s+(\d+))?$", norm)
+    if m_sn:
+        tok = m_sn.group(1) or m_sn.group(2)
+        mins = int(m_sn.group(3) or 15)
+        idx = _parse_reminder_index(tok)
+        if idx is None:
+            return "कृपया स्नूज़ के लिए सही रिमाइंडर नंबर बोलें (जैसे: snooze reminder 1 या snooze reminder one 30)।"
+        snoozed = snooze_reminder(idx, minutes=mins)
+        if snoozed is None:
+            return f"नंबर {idx} का कोई पेंडिंग रिमाइंडर नहीं मिला।"
+        return f"रिमाइंडर {mins} मिनट के लिए स्नूज़ हो गया: {snoozed.get('text', '')}"
+
+    m_search = _cmd_re.match(r"^(?:search notes|find note|notes me)\s+(.+)$", norm)
+    if m_search:
+        q = m_search.group(1).strip()
+        hits = search_notes(q)
+        if not hits:
+            return f"'{q}' से जुड़ा कोई नोट नहीं मिला।"
+        return f"मिले नोट्स ({len(hits)}): " + " | ".join(hits)
+
+    if norm in {"notes batao", "note batao", "mere notes batao", "notes padho", "recent notes"}:
+        recent = get_recent_notes()
+        if not recent:
+            return "अभी कोई लोकल नोट सेव नहीं है।"
+        formatted = [f"{i+1}. {txt}" for i, txt in enumerate(recent)]
+        return "आपके हाल के नोट्स: " + " | ".join(formatted)
+
+    m_add = _cmd_re.match(r"^(?:add\s+note|note\s+likho|note)\s+(.+)$", raw, flags=_cmd_re.IGNORECASE)
+    if m_add and not norm.startswith(("notes me ", "note batao")):
+        saved = add_local_note(m_add.group(1))
+        return f"नोट सेव हो गया: {saved}" if saved else "कृपया सेव करने के लिए नोट का टेक्स्ट बोलें।"
+
+    return None
+
+def execute_chained_voice_commands(user_text: str):
+    """Run every split command in order; return joined answers or None if none matched."""
+    parts = _split_chained_commands(user_text) or ([user_text.strip()] if (user_text or "").strip() else [])
+    answers = []
+    for part in parts:
+        norm = " ".join(part.lower().split())
+        res = _run_local_command_once(part, norm)
+        if res is not None:
+            answers.append(res)
+    return " | ".join(answers) if answers else None
 
 if __name__ == "__main__":
     main()
