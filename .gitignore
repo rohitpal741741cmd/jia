@@ -6,3 +6,9 @@ local_custom.json
 local_notes.txt
 reminders.json
 maya_bridge.json
+liya-assistant/
+run_setup.sh
+artifacts/maya_bridge.json
+*.bak
+*.tmp
+*.py[cod]
