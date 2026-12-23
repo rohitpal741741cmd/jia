@@ -1042,6 +1042,8 @@ def main() -> None:
             _chained_ans = plan_chained_voice_input(
                 user_text,
                 normal_reply_fn=ask_ai,
+                history=globals().get("history") or globals().get("chat_history"),
+                system_prompt=globals().get("SYSTEM_PROMPT") or globals().get("system_prompt"),
             )
             if _chained_ans is not None:
                 answer = _chained_ans
@@ -1472,7 +1474,74 @@ def execute_chained_voice_commands(user_text: str):
     return " | ".join(answers) if answers else None
 
 
-def plan_chained_voice_input(user_text: str, normal_reply_fn=None):
+
+def _call_llm_reply_fn(reply_fn, prompt: str, history=None, system_prompt=None):
+    """Invoke a normal LLM reply callable safely across 1-arg or extra-arg signatures."""
+    import inspect as _insp
+
+    if not callable(reply_fn):
+        return None
+
+    try:
+        sig = _insp.signature(reply_fn)
+    except (TypeError, ValueError):
+        return reply_fn(prompt)
+
+    params = sig.parameters
+    has_var_kw = any(
+        prm.kind == _insp.Parameter.VAR_KEYWORD for prm in params.values()
+    )
+
+    kwargs = {}
+    for name, prm in params.items():
+        if name in {"prompt", "query", "text", "user_text", "message", "user_message", "input_text"}:
+            kwargs[name] = prompt
+        elif name in {"history", "chat_history", "messages", "conversation"}:
+            kwargs[name] = history if history is not None else []
+        elif name in {"system_prompt", "system_instruction", "system", "persona"}:
+            if system_prompt is not None:
+                kwargs[name] = system_prompt
+            elif prm.default is _insp.Parameter.empty:
+                kwargs[name] = ""
+        elif prm.default is _insp.Parameter.empty and name not in {"self", "cls"}:
+            # First required positional slot if named non-standardly (e.g. `msg`)
+            if not kwargs:
+                kwargs[name] = prompt
+
+    if kwargs:
+        try:
+            return reply_fn(**kwargs)
+        except TypeError:
+            pass
+
+    req_pos = [
+        prm for prm in params.values()
+        if prm.kind in (_insp.Parameter.POSITIONAL_ONLY, _insp.Parameter.POSITIONAL_OR_KEYWORD)
+        and prm.default is _insp.Parameter.empty
+    ]
+    if len(req_pos) >= 2:
+        args = [prompt]
+        for prm in req_pos[1:]:
+            n = prm.name.lower()
+            if "hist" in n or "msg" in n or "conv" in n:
+                args.append(history if history is not None else [])
+            elif "sys" in n or "instr" in n:
+                args.append(system_prompt if system_prompt is not None else "")
+            else:
+                args.append(None)
+        try:
+            return reply_fn(*args)
+        except TypeError:
+            pass
+
+    if has_var_kw and history is not None:
+        try:
+            return reply_fn(prompt, history=history)
+        except TypeError:
+            pass
+    return reply_fn(prompt)
+
+def plan_chained_voice_input(user_text: str, normal_reply_fn=None, history=None, system_prompt=None):
     """Split chained input; run local commands in order and route unmatched segments to normal_reply_fn."""
     raw = (user_text or "").strip()
     if not raw:
@@ -1495,7 +1564,12 @@ def plan_chained_voice_input(user_text: str, normal_reply_fn=None):
 
     if unmatched_parts and callable(normal_reply_fn):
         fallback_prompt = " ".join(unmatched_parts).strip()
-        fallback_ans = normal_reply_fn(fallback_prompt)
+        fallback_ans = _call_llm_reply_fn(
+            normal_reply_fn,
+            fallback_prompt,
+            history=history,
+            system_prompt=system_prompt,
+        )
         if fallback_ans:
             local_results.append(str(fallback_ans).strip())
 
