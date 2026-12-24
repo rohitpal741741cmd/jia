@@ -13,3 +13,4 @@ artifacts/maya_bridge.json
 *.tmp
 *.py[cod]
 notes.txt
+logs/
