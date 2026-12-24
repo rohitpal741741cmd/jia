@@ -1530,6 +1530,61 @@ def _normalize_llm_reply(result, target_history=None, return_history: bool = Fal
 
     reply_text = "" if result is None else str(result)
     return (reply_text, synced_history) if return_history else reply_text
+
+DEFAULT_LLM_CONNECT_TIMEOUT = float(__import__("os").environ.get("LLM_CONNECT_TIMEOUT", "10.0"))
+DEFAULT_LLM_READ_TIMEOUT = float(__import__("os").environ.get("LLM_READ_TIMEOUT", "30.0"))
+
+def _is_retryable_timeout_error(exc: BaseException) -> bool:
+    """Return True for read/connect timeout or transient network errors."""
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    name = type(exc).__name__.lower()
+    if any(k in name for k in ("timeout", "timedout", "readtimeout", "connectionerror", "transport")):
+        return True
+    msg = str(exc).lower()
+    return any(
+        k in msg
+        for k in (
+            "timed out",
+            "read operation timed out",
+            "read timeout",
+            "connect timeout",
+            "temporarily unavailable",
+            "connection reset",
+        )
+    )
+
+def _normalize_timeout_arg(timeout_val, connect_timeout=DEFAULT_LLM_CONNECT_TIMEOUT, read_timeout=DEFAULT_LLM_READ_TIMEOUT):
+    """Ensure read timeout is at least DEFAULT_LLM_READ_TIMEOUT."""
+    if timeout_val is None:
+        return (connect_timeout, read_timeout)
+    if isinstance(timeout_val, (int, float)):
+        return (connect_timeout, max(float(timeout_val), read_timeout))
+    if isinstance(timeout_val, (tuple, list)) and len(timeout_val) >= 2:
+        c = float(timeout_val[0]) if timeout_val[0] is not None else connect_timeout
+        r = max(float(timeout_val[1]) if timeout_val[1] is not None else read_timeout, read_timeout)
+        return (c, r)
+    return timeout_val
+
+def call_llm_with_single_retry(fn, *args, backoff_sec: float = 1.0, **kwargs):
+    """Invoke an online LLM callable with increased read timeout and exactly 1 retry."""
+    import time as _time
+
+    if "timeout" in kwargs:
+        kwargs["timeout"] = _normalize_timeout_arg(kwargs["timeout"])
+
+    last_exc = None
+    for attempt in range(2):  # initial call + at most 1 retry
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:
+            last_exc = exc
+            if attempt == 0 and _is_retryable_timeout_error(exc):
+                _time.sleep(backoff_sec)
+                continue
+            raise
+    raise last_exc
+
 def _call_llm_reply_fn(reply_fn, prompt: str, history=None, system_prompt=None, return_history: bool = False):
     """Invoke a normal LLM reply callable safely across signatures and sync tuple history."""
     import inspect as _insp
@@ -1543,7 +1598,7 @@ def _call_llm_reply_fn(reply_fn, prompt: str, history=None, system_prompt=None, 
     try:
         sig = _insp.signature(reply_fn)
     except (TypeError, ValueError):
-        return _finish(reply_fn(prompt))
+        return _finish(call_llm_with_single_retry(reply_fn, prompt)
 
     params = sig.parameters
     has_var_kw = any(
@@ -1567,7 +1622,7 @@ def _call_llm_reply_fn(reply_fn, prompt: str, history=None, system_prompt=None, 
 
     if kwargs:
         try:
-            return _finish(reply_fn(**kwargs))
+            return _finish(call_llm_with_single_retry(reply_fn, **kwargs)
         except TypeError:
             pass
 
@@ -1587,16 +1642,16 @@ def _call_llm_reply_fn(reply_fn, prompt: str, history=None, system_prompt=None, 
             else:
                 args.append(None)
         try:
-            return _finish(reply_fn(*args))
+            return _finish(call_llm_with_single_retry(reply_fn, *args)
         except TypeError:
             pass
 
     if has_var_kw and history is not None:
         try:
-            return _finish(reply_fn(prompt, history=history))
+            return _finish(call_llm_with_single_retry(reply_fn, prompt, history=history)
         except TypeError:
             pass
-    return _finish(reply_fn(prompt))
+    return _finish(call_llm_with_single_retry(reply_fn, prompt)
 def plan_chained_voice_input(user_text: str, normal_reply_fn=None, history=None, system_prompt=None):
     """Split chained input; run local commands in order and route unmatched segments to normal_reply_fn."""
     raw = (user_text or "").strip()
