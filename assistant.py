@@ -1598,7 +1598,7 @@ def _call_llm_reply_fn(reply_fn, prompt: str, history=None, system_prompt=None, 
     try:
         sig = _insp.signature(reply_fn)
     except (TypeError, ValueError):
-        return _finish(call_llm_with_single_retry(reply_fn, prompt)
+        return _finish(call_llm_with_single_retry(reply_fn, prompt))
 
     params = sig.parameters
     has_var_kw = any(
@@ -1622,7 +1622,7 @@ def _call_llm_reply_fn(reply_fn, prompt: str, history=None, system_prompt=None, 
 
     if kwargs:
         try:
-            return _finish(call_llm_with_single_retry(reply_fn, **kwargs)
+            return _finish(call_llm_with_single_retry(reply_fn, **kwargs))
         except TypeError:
             pass
 
@@ -1642,16 +1642,16 @@ def _call_llm_reply_fn(reply_fn, prompt: str, history=None, system_prompt=None, 
             else:
                 args.append(None)
         try:
-            return _finish(call_llm_with_single_retry(reply_fn, *args)
+            return _finish(call_llm_with_single_retry(reply_fn, *args))
         except TypeError:
             pass
 
     if has_var_kw and history is not None:
         try:
-            return _finish(call_llm_with_single_retry(reply_fn, prompt, history=history)
+            return _finish(call_llm_with_single_retry(reply_fn, prompt, history=history))
         except TypeError:
             pass
-    return _finish(call_llm_with_single_retry(reply_fn, prompt)
+    return _finish(call_llm_with_single_retry(reply_fn, prompt))
 def plan_chained_voice_input(user_text: str, normal_reply_fn=None, history=None, system_prompt=None):
     """Split chained input; run local commands in order and route unmatched segments to normal_reply_fn."""
     raw = (user_text or "").strip()
