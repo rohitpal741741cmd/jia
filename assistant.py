@@ -488,13 +488,7 @@ def handle_local_command(text: str):
             _save_reminders(_items)
         return _alerts
 
-    if any(k in _low_txt for k in ["रिमाइंडर दिखाओ", "reminders", "reminder list", "टाइमर दिखाओ", "रिमाइंडर चेक"]):
-    if normalized in ("remind batao", "remind dikhao", "reminder batao"):
-        if "load_reminders" in globals():
-            items = [r for r in load_reminders() if not r.get("done")]
-            if not items:
-                return "कोई पेंडिंग रिमाइंडर नहीं है।"
-            return "पेंडिंग रिमाइंडर:\n" + "\n".join(f"{i+1}. {r.get(\"text\") or r.get(\"title\") or r}" for i, r in enumerate(items))
+    if any(k in _low_txt for k in ["रिमाइंडर दिखाओ", "reminders", "reminder list", "टाइमर दिखाओ", "रिमाइंडर चेक", "remind batao", "remind dikhao", "reminder batao"]):
         _items = _load_reminders()
         _due_alerts = _check_due_reminders(_items)
         if not _items:
