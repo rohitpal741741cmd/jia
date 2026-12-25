@@ -954,8 +954,7 @@ def _handle_instagram(raw_text: str):
                 cap = (it.get("caption") or "बिना कैप्शन").replace("\n", " ")[:60]
                 link = it.get("permalink", "")
                 lines.append(f"{i}. {cap} {link}".strip())
-            return "
-".join(lines)
+            return "".join(lines)"
         except _ig_urlerr.HTTPError as e:
             return f"Instagram पोस्ट लाने में त्रुटि (HTTP {e.code})।"
         except Exception as e:
