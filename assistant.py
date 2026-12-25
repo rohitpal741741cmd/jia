@@ -782,7 +782,86 @@ def _handle_edit_note(raw_text: str):
     _editnote_atomic_write_lines(_EDITNOTE_FILE, raw_lines)
     return f"नोट #{num} अपडेट हो गया: {stamp} {new_body}"
 
+import os as _cf_os
+import re as _cf_re
+import tempfile as _cf_tempfile
+from pathlib import Path as _cf_Path
+
+_CF_BASE_DIR = _cf_Path(__file__).resolve().parent / "workspace"
+
+_CODING_TOPICS = {
+    "python": "Python आसान, पढ़ने में साफ़ भाषा है। स्क्रिप्ट्स, ऑटोमेशन और AI टूल्स में चलती है; सिंटैक्स जांचने के लिए python3 -m py_compile फ़ाइल.py चलाते हैं।",
+    "html": "HTML पेज का ढांचा बनाता है, CSS स्टाइल देता है और JavaScript इंटरैक्शन जोड़ता है। सिंगल-फ़ाइल index.html से तुरंत प्रोटोटाइप बन जाता है।",
+    "git": "Git वर्ज़न कंट्रोल है: git status -s से बदलाव देखें, git add व git commit से सेव करें, और git push origin main से सिंक करें।",
+    "termux": "Termux Android पर Linux शेल है। इसमें Python, Git, termux-api और ~/.shortcuts/Assistant.sh से ऑटोमेशन चलता है।",
+}
+
+def _cf_safe_target(name: str) -> _cf_Path:
+    cleaned = name.strip().strip("`\"'")
+    target = (_CF_BASE_DIR / cleaned).resolve()
+    base = _CF_BASE_DIR.resolve()
+    if target == base or base not in target.parents:
+        raise ValueError("अमान्य फ़ाइल नाम या पाथ।")
+    return target
+
+def _handle_create_file(raw_text: str):
+    text = " ".join((raw_text or "").strip().split())
+    if not text:
+        return None
+    patterns = [
+        r"^(?:create|make)\s+file\s+(\S+)(?:\s+(.+))?$",
+        r"^(?:file|फ़ाइल|फाइल)\s+(?:banao|bana do|बनाओ|बना दो)\s+(\S+)(?:\s+(.+))?$",
+    ]
+    m = None
+    for pat in patterns:
+        m = _cf_re.match(pat, text, flags=_cf_re.IGNORECASE)
+        if m:
+            break
+    if not m:
+        return None
+
+    fname = m.group(1)
+    content = (m.group(2) or "").strip()
+    try:
+        target = _cf_safe_target(fname)
+    except ValueError as e:
+        return str(e)
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = _cf_tempfile.mkstemp(prefix=".tmp_cf_", dir=str(target.parent))
+    try:
+        with _cf_os.fdopen(fd, "w", encoding="utf-8") as f:
+            if content:
+                f.write(content + "\n")
+            f.flush()
+            _cf_os.fsync(f.fileno())
+        _cf_os.replace(tmp_name, target)
+    except Exception:
+        try:
+            _cf_os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return f"फ़ाइल बन गई: workspace/{target.relative_to(_CF_BASE_DIR.resolve())}"
+
+def _handle_coding_info(raw_text: str):
+    text = (raw_text or "").strip().lower()
+    if not text:
+        return None
+    if any(k in text for k in ("coding batao", "कोडिंग के बारे में", "कोडिंग क्या है", "programming kya hai")):
+        return "कोडिंग कंप्यूटर को साफ़ निर्देश देने की कला है—जैसे लॉजिक, डेटा और ऑटोमेशन। आप Python, HTML/JS, Git या Termux पर पूछ सकते हैं।"
+    for key, desc in _CODING_TOPICS.items():
+        if key in text and any(w in text for w in ("kya", "क्या", "batao", "बताओ", "tips", "guide", "बारे")):
+            return desc
+    return None
+
 def handle_local_command(text: str):
+    _cf_res = _handle_create_file(text)
+    if _cf_res:
+        return _cf_res
+    _code_res = _handle_coding_info(text)
+    if _code_res:
+        return _code_res
     _editnote_res = _handle_edit_note(text)
     if _editnote_res:
         return _editnote_res
