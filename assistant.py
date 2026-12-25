@@ -429,6 +429,49 @@ def _handle_notes_crud(raw_text: str):
 
     return None
 
+import atexit as _bridge_atexit
+import json as _bridge_json
+import os as _bridge_os
+import tempfile as _bridge_tempfile
+from datetime import datetime as _bridge_dt
+from pathlib import Path as _bridge_Path
+
+_MAYA_BRIDGE_FILE = _bridge_Path(__file__).resolve().parent / "maya_bridge.json"
+
+def _ensure_maya_bridge_on_shutdown(reason: str = "shutdown") -> None:
+    try:
+        payload = {
+            "source": "assistant.py",
+            "last_sync": _bridge_dt.now().isoformat(timespec="seconds"),
+            "shutdown_reason": reason,
+            "status": "fallback_created" if not _MAYA_BRIDGE_FILE.exists() else "synced",
+        }
+        if _MAYA_BRIDGE_FILE.exists():
+            try:
+                existing = _bridge_json.loads(_MAYA_BRIDGE_FILE.read_text(encoding="utf-8"))
+                if isinstance(existing, dict):
+                    existing.update(payload)
+                    payload = existing
+            except Exception:
+                pass
+        _MAYA_BRIDGE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_path = _bridge_tempfile.mkstemp(
+            prefix=".maya_bridge_", suffix=".tmp", dir=str(_MAYA_BRIDGE_FILE.parent)
+        )
+        try:
+            with _bridge_os.fdopen(fd, "w", encoding="utf-8") as fh:
+                _bridge_json.dump(payload, fh, ensure_ascii=False, indent=2)
+                fh.write("\n")
+            _bridge_os.replace(tmp_path, _MAYA_BRIDGE_FILE)
+        except Exception:
+            if _bridge_os.path.exists(tmp_path):
+                _bridge_os.unlink(tmp_path)
+            raise
+    except Exception as exc:
+        print(f"[Bridge] Fallback maya_bridge.json write skipped: {exc}")
+
+_bridge_atexit.register(lambda: _ensure_maya_bridge_on_shutdown("atexit"))
+
 def handle_local_command(text: str):
     _notes_res = _handle_notes_crud(text)
     if _notes_res:
