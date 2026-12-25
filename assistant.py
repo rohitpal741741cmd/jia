@@ -951,8 +951,7 @@ def _handle_instagram(raw_text: str):
                 return "Instagram पर कोई हालिया पोस्ट नहीं मिली।"
             lines = ["हाल की Instagram पोस्ट:"]
             for i, it in enumerate(items, 1):
-                cap = (it.get("caption") or "बिना कैप्शन").replace("
-", " ")[:60]
+                cap = (it.get("caption") or "बिना कैप्शन").replace("\n", " ")[:60]
                 link = it.get("permalink", "")
                 lines.append(f"{i}. {cap} {link}".strip())
             return "
