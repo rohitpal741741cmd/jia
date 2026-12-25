@@ -677,7 +677,75 @@ def _handle_delete_note(raw_text: str):
     _delnote_atomic_write_lines(_DELNOTE_NOTES_FILE, remaining)
     return f"नोट #{num} हटा दिया गया: {removed_text}"
 
+import os as _editnote_os
+import re as _editnote_re
+import tempfile as _editnote_tempfile
+from datetime import datetime as _editnote_datetime
+from pathlib import Path as _editnote_Path
+
+_EDITNOTE_FILE = _editnote_Path(__file__).resolve().parent / "local_notes.txt"
+
+def _editnote_atomic_write_lines(path: _editnote_Path, lines: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = _editnote_tempfile.mkstemp(prefix=".notes_edit_", dir=str(path.parent))
+    try:
+        with _editnote_os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.writelines(lines)
+            f.flush()
+            _editnote_os.fsync(f.fileno())
+        _editnote_os.replace(tmp_name, path)
+    except Exception:
+        try:
+            _editnote_os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+def _handle_edit_note(raw_text: str):
+    text = " ".join((raw_text or "").strip().split())
+    if not text:
+        return None
+
+    patterns = [
+        r"^(?:edit|update)\s+note(?:\s+(?:number|no\.?|#))?\s+(\d+)\s+(.+)$",
+        r"^(?:नोट|note)\s*(?:नंबर|no\.?|#)?\s*(\d+)\s*(?:बदलो|एडिट करो|अपडेट करो|edit|update)\s+(.+)$",
+    ]
+    num = None
+    new_body = None
+    for pat in patterns:
+        m = _editnote_re.match(pat, text, flags=_editnote_re.IGNORECASE)
+        if m:
+            num = int(m.group(1))
+            new_body = m.group(2).strip()
+            break
+    if num is None:
+        return None
+    if not new_body:
+        return "कृपया नया नोट टेक्स्ट दें।"
+    if not _EDITNOTE_FILE.exists():
+        return "local_notes.txt खाली है या मौजूद नहीं है।"
+
+    raw_lines = _EDITNOTE_FILE.read_text(encoding="utf-8").splitlines(keepends=True)
+    non_empty_indices = [i for i, ln in enumerate(raw_lines) if ln.strip()]
+    if not non_empty_indices:
+        return "एडिट करने के लिए कोई नोट नहीं मिला।"
+    if num < 1 or num > len(non_empty_indices):
+        return f"नोट #{num} नहीं मिला। कुल {len(non_empty_indices)} नोट उपलब्ध हैं।"
+
+    target_idx = non_empty_indices[num - 1]
+    old_line = raw_lines[target_idx].rstrip("\r\n")
+    prefix_match = _editnote_re.match(r"^(\[[^\]]+\])\s*(.*)$", old_line)
+    stamp = prefix_match.group(1) if prefix_match else f"[{_editnote_datetime.now().strftime('%Y-%m-%d %H:%M')}]"
+    newline = "\n" if raw_lines[target_idx].endswith("\n") else ""
+    raw_lines[target_idx] = f"{stamp} {new_body} (edited){newline}"
+
+    _editnote_atomic_write_lines(_EDITNOTE_FILE, raw_lines)
+    return f"नोट #{num} अपडेट हो गया: {stamp} {new_body}"
+
 def handle_local_command(text: str):
+    _editnote_res = _handle_edit_note(text)
+    if _editnote_res:
+        return _editnote_res
     _delnote_res = _handle_delete_note(text)
     if _delnote_res:
         return _delnote_res
