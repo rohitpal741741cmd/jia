@@ -964,7 +964,144 @@ def _handle_instagram(raw_text: str):
 
     return None
 
+import json as _cg_json
+import os as _cg_os
+import re as _cg_re
+import subprocess as _cg_subprocess
+import urllib.request as _cg_urllib
+import urllib.error as _cg_urlerr
+from pathlib import Path as _cg_Path
+
+_CG_PENDING_FILE = _cg_Path.home() / ".config" / "assistant" / "pending_termux_cmd.txt"
+
+_CG_BLOCKED_PATTERNS = [
+    r"\brm\s+-rf\b",
+    r"\bmkfs\b",
+    r"\bdd\s+if=",
+    r"\b(shutdown|reboot|poweroff)\b",
+    r":\(\)\s*\{",
+    r"(curl|wget).{0,80}\|\s*(sh|bash)",
+    r"\bchmod\s+777\s+/",
+]
+
+def _cg_load_env() -> dict:
+    cfg = {
+        "OPENAI_API_KEY": _cg_os.environ.get("OPENAI_API_KEY", "").strip(),
+        "OPENAI_MODEL": _cg_os.environ.get("OPENAI_MODEL", "gpt-4o-mini").strip(),
+        "TERMUX_AUTO_RUN": _cg_os.environ.get("TERMUX_AUTO_RUN", "0").strip(),
+    }
+    env_file = _cg_Path.home() / ".config" / "assistant" / "openai.env"
+    if env_file.exists():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k, v = k.strip(), v.strip().strip('"').strip("'")
+            if k in cfg and not cfg[k]:
+                cfg[k] = v
+    return cfg
+
+def _cg_is_safe_cmd(cmd: str) -> bool:
+    for pat in _CG_BLOCKED_PATTERNS:
+        if _cg_re.search(pat, cmd, flags=_cg_re.IGNORECASE):
+            return False
+    return True
+
+def _cg_ask_command(prompt: str, cfg: dict) -> str:
+    api_key = cfg["OPENAI_API_KEY"]
+    model = cfg["OPENAI_MODEL"] or "gpt-4o-mini"
+    payload = {
+        "model": model,
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "You generate a single safe Termux bash command for Android ~/project2. "
+                    "Return ONLY the raw command without markdown fences or explanation."
+                ),
+            },
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0.1,
+    }
+    req = _cg_urllib.Request(
+        "https://api.openai.com/v1/chat/completions",
+        data=_cg_json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+    with _cg_urllib.urlopen(req, timeout=25) as resp:
+        data = _cg_json.loads(resp.read().decode("utf-8"))
+    content = (data["choices"][0]["message"]["content"] or "").strip()
+    content = _cg_re.sub(r"^```[a-zA-Z]*\n?|\n?```$", "", content).strip()
+    return content.splitlines()[0].strip() if content else ""
+
+def _cg_exec_termux(cmd: str) -> str:
+    if not _cg_is_safe_cmd(cmd):
+        return f"ब्लॉक किया गया खतरनाक कमांड: {cmd}"
+    proc = _cg_subprocess.run(
+        ["bash", "-lc", cmd],
+        cwd=str(_cg_Path.home() / "project2"),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    out = (proc.stdout or proc.stderr or "").strip()
+    if len(out) > 600:
+        out = out[:600] + "..."
+    return f"Exit {proc.returncode}: {out or 'कोई आउटपुट नहीं'}"
+
+def _handle_chatgpt_termux(raw_text: str):
+    text = (raw_text or "").strip()
+    low = text.lower()
+
+    if low in ("confirm run", "कमांड चलाओ", "हाँ चलाओ", "run pending"):
+        if not _CG_PENDING_FILE.exists():
+            return "कोई पेंडिंग Termux कमांड नहीं है।"
+        cmd = _CG_PENDING_FILE.read_text(encoding="utf-8").strip()
+        _CG_PENDING_FILE.unlink(missing_ok=True)
+        return _cg_exec_termux(cmd)
+
+    m = _cg_re.match(
+        r"^(?:chatgpt\s+run|cgpt\s+termux|chatgpt\s+se\s+chalao|चैटजीपीटी\s+से\s+चलाओ)\s+(.+)$",
+        text,
+        flags=_cg_re.IGNORECASE,
+    )
+    if not m:
+        return None
+
+    task = m.group(1).strip()
+    cfg = _cg_load_env()
+    if not cfg["OPENAI_API_KEY"]:
+        return "OPENAI_API_KEY सेट नहीं है। ~/.config/assistant/openai.env भरें।"
+
+    try:
+        cmd = _cg_ask_command(task, cfg)
+    except _cg_urlerr.HTTPError as e:
+        return f"ChatGPT API त्रुटि (HTTP {e.code})।"
+    except Exception as e:
+        return f"ChatGPT कनेक्शन फ़ेल: {e}"
+
+    if not cmd:
+        return "ChatGPT से कोई कमांड नहीं मिला।"
+    if not _cg_is_safe_cmd(cmd):
+        return f"सुरक्षा ब्लॉक: {cmd}"
+
+    if cfg["TERMUX_AUTO_RUN"] == "1":
+        return _cg_exec_termux(cmd)
+
+    _CG_PENDING_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _CG_PENDING_FILE.write_text(cmd, encoding="utf-8")
+    return f"प्रस्तावित Termux कमांड: {cmd} — चलाने के लिए 'confirm run' बोलें।"
+
 def handle_local_command(text: str):
+    _cg_res = _handle_chatgpt_termux(text)
+    if _cg_res:
+        return _cg_res
     _ig_res = _handle_instagram(text)
     if _ig_res:
         return _ig_res
