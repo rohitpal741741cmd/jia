@@ -541,7 +541,85 @@ def _handle_clear_done_reminders(raw_text: str):
     _done_save_reminders(pending)
     return f"{removed_count} पूरे हुए रिमाइंडर हटा दिए गए। बाकी पेंडिंग: {len(pending)}"
 
+import json as _brief_json
+from pathlib import Path as _brief_Path
+
+_BRIEF_DIR = _brief_Path(__file__).resolve().parent
+_BRIEF_REMINDERS_FILE = _BRIEF_DIR / "reminders.json"
+_BRIEF_NOTES_FILE = _BRIEF_DIR / "local_notes.txt"
+
+def _brief_load_pending_reminders():
+    items = []
+    if "load_reminders" in globals() and callable(globals()["load_reminders"]):
+        try:
+            data = globals()["load_reminders"]()
+            if isinstance(data, list):
+                items = data
+        except Exception:
+            items = []
+    if not items and _BRIEF_REMINDERS_FILE.exists():
+        try:
+            data = _brief_json.loads(_BRIEF_REMINDERS_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                items = data
+        except Exception:
+            items = []
+    return [r for r in items if isinstance(r, dict) and not r.get("done")]
+
+def _brief_load_recent_notes(limit: int = 3):
+    if not _BRIEF_NOTES_FILE.exists():
+        return []
+    try:
+        lines = [
+            ln.strip()
+            for ln in _BRIEF_NOTES_FILE.read_text(encoding="utf-8").splitlines()
+            if ln.strip()
+        ]
+        return lines[-limit:]
+    except Exception:
+        return []
+
+def _handle_daily_briefing(raw_text: str):
+    low = " ".join((raw_text or "").lower().strip().split())
+    triggers = {
+        "aaj ka plan batao",
+        "aaj ka plan",
+        "daily briefing",
+        "briefing",
+        "morning briefing",
+        "good morning",
+        "आज का प्लान बताओ",
+        "आज का प्लान",
+        "डेली ब्रीफिंग",
+        "सुबह का प्लान",
+    }
+    if low not in triggers:
+        return None
+
+    pending = _brief_load_pending_reminders()
+    notes = _brief_load_recent_notes(limit=3)
+
+    parts = []
+    if pending:
+        rem_lines = [
+            f"{i}. {r.get('text') or r.get('title') or r.get('reminder') or str(r)}"
+            for i, r in enumerate(pending, 1)
+        ]
+        parts.append(f"पेंडिंग रिमाइंडर्स ({len(pending)}): " + " | ".join(rem_lines))
+    else:
+        parts.append("पेंडिंग रिमाइंडर्स: कोई नहीं।")
+
+    if notes:
+        parts.append(f"हाल के नोट्स ({len(notes)}): " + " | ".join(notes))
+    else:
+        parts.append("हाल के नोट्स: कोई नहीं।")
+
+    return " / ".join(parts)
+
 def handle_local_command(text: str):
+    _brief_res = _handle_daily_briefing(text)
+    if _brief_res:
+        return _brief_res
     _done_res = _handle_clear_done_reminders(text)
     if _done_res:
         return _done_res
