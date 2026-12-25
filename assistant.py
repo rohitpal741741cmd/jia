@@ -490,6 +490,7 @@ def handle_local_command(text: str):
 
     if any(k in _low_txt for k in ["रिमाइंडर दिखाओ", "reminders", "reminder list", "टाइमर दिखाओ", "रिमाइंडर चेक"]):
         pass
+    normalized = _low_txt.strip()
     if normalized in ("remind batao", "remind dikhao", "reminder batao"):
         if "load_reminders" in globals():
             items = [r for r in load_reminders() if not r.get("done")]
