@@ -855,7 +855,109 @@ def _handle_coding_info(raw_text: str):
             return desc
     return None
 
+import json as _ig_json
+import os as _ig_os
+import shutil as _ig_shutil
+import subprocess as _ig_subprocess
+import urllib.request as _ig_urllib
+import urllib.error as _ig_urlerr
+from pathlib import Path as _ig_Path
+
+def _ig_load_config() -> dict:
+    cfg = {
+        "IG_USER_ID": _ig_os.environ.get("IG_USER_ID", "").strip(),
+        "IG_ACCESS_TOKEN": _ig_os.environ.get("IG_ACCESS_TOKEN", "").strip(),
+        "IG_USERNAME": _ig_os.environ.get("IG_USERNAME", "").strip(),
+    }
+    env_file = _ig_Path.home() / ".config" / "assistant" / "instagram.env"
+    if env_file.exists():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k, v = k.strip(), v.strip().strip('"').strip("'")
+            if k in cfg and not cfg[k]:
+                cfg[k] = v
+    return cfg
+
+def _ig_api_get(url: str) -> dict:
+    req = _ig_urllib.Request(url, headers={"User-Agent": "assistant-py/1.0"})
+    with _ig_urllib.urlopen(req, timeout=12) as resp:
+        return _ig_json.loads(resp.read().decode("utf-8"))
+
+def _handle_instagram(raw_text: str):
+    text = (raw_text or "").strip().lower()
+    if not text or not any(k in text for k in ("instagram", "इंस्टाग्राम", "insta ")):
+        return None
+
+    cfg = _ig_load_config()
+
+    # 1. Open Instagram app / profile
+    if any(k in text for k in ("kholo", "खोलो", "open")):
+        username = cfg["IG_USERNAME"].lstrip("@")
+        url = f"https://www.instagram.com/{username}/" if username else "https://www.instagram.com/"
+        if _ig_shutil.which("termux-open-url"):
+            _ig_subprocess.run(["termux-open-url", url], check=False)
+            return f"Instagram खुल रहा है: {url}"
+        return f"Instagram लिंक: {url}"
+
+    # 2. Check API credentials for stats / posts
+    user_id = cfg["IG_USER_ID"]
+    token = cfg["IG_ACCESS_TOKEN"]
+    if not user_id or not token:
+        return (
+            "Instagram API अभी सेट नहीं है। "
+            "~/.config/assistant/instagram.env में IG_USER_ID और IG_ACCESS_TOKEN डालें।"
+        )
+
+    # 3. Profile stats
+    if any(k in text for k in ("stats", "followers", "फॉलोअर्स", "follower", "count", "स्टैट्स")):
+        url = (
+            f"https://graph.facebook.com/v21.0/{user_id}"
+            f"?fields=username,followers_count,media_count&access_token={token}"
+        )
+        try:
+            data = _ig_api_get(url)
+            uname = data.get("username", "account")
+            foll = data.get("followers_count", "?")
+            media = data.get("media_count", "?")
+            return f"Instagram (@{uname}): {foll} फॉलोअर्स और {media} पोस्ट हैं।"
+        except _ig_urlerr.HTTPError as e:
+            return f"Instagram API त्रुटि (HTTP {e.code})—टोकन या परमिशन जांचें।"
+        except Exception as e:
+            return f"Instagram कनेक्शन फ़ेल: {e}"
+
+    # 4. Recent posts
+    if any(k in text for k in ("posts", "post", "पोस्ट", "recent", "latest")):
+        url = (
+            f"https://graph.facebook.com/v21.0/{user_id}/media"
+            f"?fields=id,caption,permalink&limit=3&access_token={token}"
+        )
+        try:
+            data = _ig_api_get(url)
+            items = data.get("data") or []
+            if not items:
+                return "Instagram पर कोई हालिया पोस्ट नहीं मिली।"
+            lines = ["हाल की Instagram पोस्ट:"]
+            for i, it in enumerate(items, 1):
+                cap = (it.get("caption") or "बिना कैप्शन").replace("
+", " ")[:60]
+                link = it.get("permalink", "")
+                lines.append(f"{i}. {cap} {link}".strip())
+            return "
+".join(lines)
+        except _ig_urlerr.HTTPError as e:
+            return f"Instagram पोस्ट लाने में त्रुटि (HTTP {e.code})।"
+        except Exception as e:
+            return f"Instagram कनेक्शन फ़ेल: {e}"
+
+    return None
+
 def handle_local_command(text: str):
+    _ig_res = _handle_instagram(text)
+    if _ig_res:
+        return _ig_res
     _cf_res = _handle_create_file(text)
     if _cf_res:
         return _cf_res
