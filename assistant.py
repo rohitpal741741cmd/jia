@@ -472,7 +472,79 @@ def _ensure_maya_bridge_on_shutdown(reason: str = "shutdown") -> None:
 
 _bridge_atexit.register(lambda: _ensure_maya_bridge_on_shutdown("atexit"))
 
+import json as _done_json
+import os as _done_os
+import tempfile as _done_tempfile
+from pathlib import Path as _done_Path
+
+_DONE_REMINDERS_FILE = _done_Path(__file__).resolve().parent / "reminders.json"
+
+def _done_load_reminders():
+    if "load_reminders" in globals() and callable(globals()["load_reminders"]):
+        try:
+            data = globals()["load_reminders"]()
+            if isinstance(data, list):
+                return data
+        except Exception:
+            pass
+    if not _DONE_REMINDERS_FILE.exists():
+        return []
+    try:
+        data = _done_json.loads(_DONE_REMINDERS_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+def _done_save_reminders(items):
+    if "save_reminders" in globals() and callable(globals()["save_reminders"]):
+        try:
+            globals()["save_reminders"](items)
+            return
+        except Exception:
+            pass
+    _DONE_REMINDERS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_path = _done_tempfile.mkstemp(
+        prefix=".reminders_", suffix=".tmp", dir=str(_DONE_REMINDERS_FILE.parent)
+    )
+    try:
+        with _done_os.fdopen(fd, "w", encoding="utf-8") as fh:
+            _done_json.dump(items, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+        _done_os.replace(tmp_path, _DONE_REMINDERS_FILE)
+    except Exception:
+        if _done_os.path.exists(tmp_path):
+            _done_os.unlink(tmp_path)
+        raise
+
+def _handle_clear_done_reminders(raw_text: str):
+    low = " ".join((raw_text or "").lower().strip().split())
+    triggers = {
+        "clear done reminders",
+        "clear done reminder",
+        "clear done",
+        "remove done reminders",
+        "done reminders hatao",
+        "done reminder hatao",
+        "पूरे रिमाइंडर हटाओ",
+        "पूरे हुए रिमाइंडर हटाओ",
+        "डन रिमाइंडर हटाओ",
+    }
+    if low not in triggers:
+        return None
+
+    items = _done_load_reminders()
+    pending = [r for r in items if not r.get("done")]
+    removed_count = len(items) - len(pending)
+    if removed_count == 0:
+        return "हटाने के लिए कोई पूरा हुआ (done) रिमाइंडर नहीं मिला।"
+
+    _done_save_reminders(pending)
+    return f"{removed_count} पूरे हुए रिमाइंडर हटा दिए गए। बाकी पेंडिंग: {len(pending)}"
+
 def handle_local_command(text: str):
+    _done_res = _handle_clear_done_reminders(text)
+    if _done_res:
+        return _done_res
     _notes_res = _handle_notes_crud(text)
     if _notes_res:
         return _notes_res
