@@ -92,6 +92,46 @@ def apply_claude_voice_style(messages):
         return messages
     return [{"role": "system", "content": sys_txt}] + list(messages)
 
+import os as _voice_os
+import shutil as _voice_shutil
+import subprocess as _voice_subprocess
+
+def _speak_voice(text: str) -> bool:
+    msg = (text or "").strip()
+    if not msg:
+        return False
+    if not _voice_shutil.which("termux-tts-speak"):
+        return False
+
+    engine = _voice_os.environ.get("TERMUX_TTS_ENGINE", "com.google.android.tts").strip()
+    lang = _voice_os.environ.get("TERMUX_TTS_LANG", "hi-IN").strip()
+    rate = _voice_os.environ.get("TERMUX_TTS_RATE", "1.0").strip()
+    pitch = _voice_os.environ.get("TERMUX_TTS_PITCH", "1.0").strip()
+
+    cmd = ["termux-tts-speak"]
+    if engine:
+        cmd += ["-e", engine]
+    if lang:
+        cmd += ["-l", lang]
+    if rate:
+        cmd += ["-r", rate]
+    if pitch:
+        cmd += ["-p", pitch]
+    cmd.append(msg[:1200])
+
+    try:
+        res = _voice_subprocess.run(cmd, timeout=25, capture_output=True, text=True)
+        if res.returncode == 0:
+            return True
+    except Exception:
+        pass
+
+    try:
+        _voice_subprocess.run(["termux-tts-speak", msg[:1200]], timeout=25, check=False)
+        return True
+    except Exception:
+        return False
+
 def speak(text: str) -> None:
     import re as _sp_re
     import shutil as _sp_shutil
