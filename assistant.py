@@ -913,10 +913,15 @@ def _handle_instagram(raw_text: str):
 
     # 3. Profile stats
     if any(k in text for k in ("stats", "followers", "फॉलोअर्स", "follower", "count", "स्टैट्स")):
-        url = (
+        ig_login_url = (
+            "https://graph.instagram.com/v21.0/me"
+            f"?fields=user_id,username,followers_count,media_count&access_token={token}"
+        )
+        fb_graph_url = (
             f"https://graph.facebook.com/v21.0/{user_id}"
             f"?fields=username,followers_count,media_count&access_token={token}"
         )
+        url = ig_login_url if token.startswith("IG") else fb_graph_url
         try:
             data = _ig_api_get(url)
             uname = data.get("username", "account")
@@ -930,10 +935,15 @@ def _handle_instagram(raw_text: str):
 
     # 4. Recent posts
     if any(k in text for k in ("posts", "post", "पोस्ट", "recent", "latest")):
-        url = (
+        ig_media_url = (
+            "https://graph.instagram.com/v21.0/me/media"
+            f"?fields=id,caption,permalink&limit=3&access_token={token}"
+        )
+        fb_media_url = (
             f"https://graph.facebook.com/v21.0/{user_id}/media"
             f"?fields=id,caption,permalink&limit=3&access_token={token}"
         )
+        url = ig_media_url if token.startswith("IG") else fb_media_url
         try:
             data = _ig_api_get(url)
             items = data.get("data") or []
