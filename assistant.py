@@ -1054,6 +1054,19 @@ def _cg_exec_termux(cmd: str) -> str:
     return f"Exit {proc.returncode}: {out or 'कोई आउटपुट नहीं'}"
 
 def _handle_chatgpt_termux(raw_text: str):
+    # DRY_RUN_FLAG_SUPPORT
+    raw_text = (text or '').strip()
+    low = raw_text.lower()
+    is_dry_run = bool(re.search(r'(?:^|\s)(?:--dry-run|dry-run|dryrun|preview)(?:\s|$)', low))
+    if is_dry_run:
+        cleaned = re.sub(r'(?:^|\s)(?:--dry-run|dry-run|dryrun|preview)(?:\s|$)', ' ', raw_text, flags=re.I)
+        cleaned = re.sub(r'^(?:chatgpt\s+)?(?:run|cmd|exec|termux)\s+', '', cleaned.strip(), flags=re.I).strip()
+        if not cleaned:
+            return 'Dry-run प्रीव्यू के लिए कमांड दें, जैसे: chatgpt dry-run git status -s'
+        checker = globals().get('_cg_is_safe_cmd')
+        safe = checker(cleaned) if callable(checker) else True
+        status = 'SAFE (pending में नहीं लिखा गया)' if safe else 'BLOCKED (सुरक्षा नियम से बाहर)'
+        return f'[DRY-RUN] {status}: {cleaned}'
     text = (raw_text or "").strip()
     low = text.lower()
 
