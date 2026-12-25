@@ -616,7 +616,71 @@ def _handle_daily_briefing(raw_text: str):
 
     return " / ".join(parts)
 
+import os as _delnote_os
+import re as _delnote_re
+import tempfile as _delnote_tempfile
+from pathlib import Path as _delnote_Path
+
+_DELNOTE_DIR = _delnote_Path(__file__).resolve().parent
+_DELNOTE_NOTES_FILE = _DELNOTE_DIR / "local_notes.txt"
+
+def _delnote_atomic_write_lines(path: _delnote_Path, lines: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = "".join(lines)
+    fd, tmp_name = _delnote_tempfile.mkstemp(prefix=".notes_tmp_", dir=str(path.parent))
+    try:
+        with _delnote_os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+            f.flush()
+            _delnote_os.fsync(f.fileno())
+        _delnote_os.replace(tmp_name, path)
+    except Exception:
+        try:
+            _delnote_os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+def _handle_delete_note(raw_text: str):
+    text = (raw_text or "").strip()
+    if not text:
+        return None
+
+    patterns = [
+        r"^(?:delete|remove|del)\s+note(?:\s+(?:number|no\.?|#))?\s+(\d+)$",
+        r"^note\s+(\d+)\s+(?:delete|remove|hatao)$",
+        r"^(?:नोट|note)\s*(?:नंबर|no\.?|#)?\s*(\d+)\s*(?:हटाओ|डिलीट|डिलीट करो|हटा दो|delete|remove)$",
+    ]
+    num = None
+    low = " ".join(text.lower().split())
+    for pat in patterns:
+        m = _delnote_re.match(pat, low, flags=_delnote_re.IGNORECASE)
+        if m:
+            num = int(m.group(1))
+            break
+    if num is None:
+        return None
+
+    if not _DELNOTE_NOTES_FILE.exists():
+        return "local_notes.txt खाली है या मौजूद नहीं है।"
+
+    raw_lines = _DELNOTE_NOTES_FILE.read_text(encoding="utf-8").splitlines(keepends=True)
+    non_empty_indices = [i for i, ln in enumerate(raw_lines) if ln.strip()]
+    if not non_empty_indices:
+        return "हटाने के लिए कोई नोट नहीं मिला।"
+    if num < 1 or num > len(non_empty_indices):
+        return f"नोट #{num} नहीं मिला। कुल {len(non_empty_indices)} नोट उपलब्ध हैं।"
+
+    target_idx = non_empty_indices[num - 1]
+    removed_text = raw_lines[target_idx].strip()
+    remaining = [ln for i, ln in enumerate(raw_lines) if i != target_idx]
+    _delnote_atomic_write_lines(_DELNOTE_NOTES_FILE, remaining)
+    return f"नोट #{num} हटा दिया गया: {removed_text}"
+
 def handle_local_command(text: str):
+    _delnote_res = _handle_delete_note(text)
+    if _delnote_res:
+        return _delnote_res
     _brief_res = _handle_daily_briefing(text)
     if _brief_res:
         return _brief_res
