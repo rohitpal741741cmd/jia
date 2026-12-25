@@ -291,7 +291,151 @@ def ask_ai_chatgpt(prompt: str, history: list, model: str = "gpt-6.2-sol") -> st
         return "कनेक्शन में समस्या आई है।"
 
 
+import json as _rem_json
+import re as _rem_re
+from datetime import datetime as _rem_dt
+from pathlib import Path as _rem_Path
+
+_REMINDERS_FILE = _rem_Path(__file__).resolve().parent / "reminders.json"
+
+def _crud_load_reminders():
+    if "load_reminders" in globals() and callable(globals()["load_reminders"]):
+        try:
+            data = globals()["load_reminders"]()
+            if isinstance(data, list):
+                return data
+        except Exception:
+            pass
+    if not _REMINDERS_FILE.exists():
+        return []
+    try:
+        data = _rem_json.loads(_REMINDERS_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+def _crud_save_reminders(items):
+    if "save_reminders" in globals() and callable(globals()["save_reminders"]):
+        try:
+            globals()["save_reminders"](items)
+            return
+        except Exception:
+            pass
+    _REMINDERS_FILE.write_text(
+        _rem_json.dumps(items, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+def _handle_reminder_crud(raw_text: str):
+    txt = (raw_text or "").strip()
+    low = txt.lower().strip()
+
+    # Delete by 1-based pending index: "reminder delete 2", "reminder 2 hatao", "रिमाइंडर 1 हटाओ"
+    m_del = _rem_re.match(
+        r"^(?:reminder\s*(?:delete|del|remove|hatao)|रिमाइंडर\s*(?:हटाओ|डिलीट))\s*(\d+)$",
+        low,
+    ) or _rem_re.match(
+        r"^(?:reminder|रिमाइंडर)\s*(\d+)\s*(?:delete|del|remove|hatao|हटाओ|डिलीट)$",
+        low,
+    )
+    if m_del:
+        target_idx = int(m_del.group(1))
+        items = _crud_load_reminders()
+        pending_positions = [i for i, r in enumerate(items) if not r.get("done")]
+        if target_idx < 1 or target_idx > len(pending_positions):
+            return f"पेंडिंग रिमाइंडर #{target_idx} नहीं मिला।"
+        real_idx = pending_positions[target_idx - 1]
+        removed = items.pop(real_idx)
+        _crud_save_reminders(items)
+        label = removed.get("text") or removed.get("title") or f"#{target_idx}"
+        return f"रिमाइंडर हटा दिया गया: {label}"
+
+    # Add reminder: "reminder add <text>", "<text> ka reminder lagao", "रिमाइंडर लगाओ <text>"
+    text_to_add = None
+    m_add = _rem_re.match(
+        r"^(?:reminder\s*(?:add|create|set|lagao)|रिमाइंडर\s*(?:जोड़ो|लगाओ|सेट\s*करो))\s+(.+)$",
+        txt,
+        flags=_rem_re.IGNORECASE,
+    )
+    if m_add:
+        text_to_add = m_add.group(1).strip()
+    else:
+        m_hi = _rem_re.match(
+            r"^(.+?)\s+(?:ka|ki|के|का|की)\s+(?:reminder|रिमाइंडर)\s+(?:lagao|set\s*karo|लगाओ|बनाओ)$",
+            txt,
+            flags=_rem_re.IGNORECASE,
+        )
+        if m_hi:
+            text_to_add = m_hi.group(1).strip()
+
+    if text_to_add:
+        items = _crud_load_reminders()
+        items.append({
+            "text": text_to_add,
+            "done": False,
+            "created_at": _rem_dt.now().isoformat(timespec="seconds"),
+        })
+        _crud_save_reminders(items)
+        pending_count = sum(1 for r in items if not r.get("done"))
+        return f"रिमाइंडर सेव हो गया (#{pending_count}): {text_to_add}"
+
+    return None
+
+import re as _note_re
+from datetime import datetime as _note_dt
+from pathlib import Path as _note_Path
+
+_NOTES_FILE = _note_Path(__file__).resolve().parent / "local_notes.txt"
+
+def _read_note_lines():
+    if not _NOTES_FILE.exists():
+        return []
+    raw = _NOTES_FILE.read_text(encoding="utf-8").splitlines()
+    return [ln for ln in raw if ln.strip()]
+
+def _write_note_lines(lines):
+    content = "\n".join(lines) + ("\n" if lines else "")
+    _NOTES_FILE.write_text(content, encoding="utf-8")
+
+def _handle_notes_crud(raw_text: str):
+    txt = (raw_text or "").strip()
+    low = txt.lower().strip()
+
+    # Today notes filter: "notes today", "today notes", "aaj ke notes", "आज के नोट्स"
+    if low in ("notes today", "today notes", "note today", "aaj ke notes", "aaj ka note", "आज के नोट्स", "आज का नोट"):
+        lines = _read_note_lines()
+        today_str = _note_dt.now().strftime("%Y-%m-%d")
+        today_alt = _note_dt.now().strftime("%d-%m-%Y")
+        matched = [ln for ln in lines if (today_str in ln or today_alt in ln)]
+        if not matched:
+            return f"आज ({today_str}) का कोई नोट नहीं मिला।"
+        return f"आज के नोट्स ({today_str}):\n" + "\n".join(f"{i+1}. {ln}" for i, ln in enumerate(matched))
+
+    # Delete note by 1-based index: "delete note 2", "note 2 hatao", "नोट हटाओ 1"
+    m_del = (
+        _note_re.match(r"^(?:delete|del|remove|hatao)\s+note\s+(\d+)$", low)
+        or _note_re.match(r"^note\s+(?:delete|del|remove|hatao)\s+(\d+)$", low)
+        or _note_re.match(r"^note\s+(\d+)\s*(?:delete|del|remove|hatao|हटाओ|डिलीट)$", low)
+        or _note_re.match(r"^(?:नोट|notes?)\s*(?:हटाओ|डिलीट)\s*(\d+)$", low)
+    )
+    if m_del:
+        target_idx = int(m_del.group(1))
+        lines = _read_note_lines()
+        if target_idx < 1 or target_idx > len(lines):
+            return f"नोट #{target_idx} नहीं मिला।"
+        removed = lines.pop(target_idx - 1)
+        _write_note_lines(lines)
+        return f"नोट हटा दिया गया (#{target_idx}): {removed}"
+
+    return None
+
 def handle_local_command(text: str):
+    _notes_res = _handle_notes_crud(text)
+    if _notes_res:
+        return _notes_res
+    _crud_res = _handle_reminder_crud(text)
+    if _crud_res:
+        return _crud_res
     import re as _note_re
     _raw_txt = str(text).strip()
     _low_txt = _raw_txt.lower()
