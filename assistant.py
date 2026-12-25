@@ -1055,7 +1055,7 @@ def _cg_exec_termux(cmd: str) -> str:
 
 def _handle_chatgpt_termux(raw_text: str):
     # DRY_RUN_FLAG_SUPPORT
-    raw_text = (text or '').strip()
+    raw_text = (raw_text or '').strip()
     low = raw_text.lower()
     is_dry_run = bool(re.search(r'(?:^|\s)(?:--dry-run|dry-run|dryrun|preview)(?:\s|$)', low))
     if is_dry_run:
