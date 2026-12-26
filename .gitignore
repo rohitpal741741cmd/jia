@@ -16,3 +16,4 @@ notes.txt
 logs/
 workspace/*
 !workspace/README.md
+recordings/
