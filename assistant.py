@@ -2557,23 +2557,56 @@ if __name__ == "__main__":
 
 
 def transcribe_with_whisper_cli(wav_path: str, lang: str = "hi") -> str:
+    import os
+    import re
     import subprocess
     from pathlib import Path
 
-    cli = Path.home() / "whisper.cpp" / "build" / "bin" / "whisper-cli"
-    model = Path.home() / "whisper.cpp" / "models" / "ggml-base.bin"
-    if not cli.exists() or not model.exists():
+    wav = Path(wav_path)
+    if not wav.is_file() or wav.stat().st_size < 64:
         return ""
-    proc = subprocess.run(
-        [str(cli), "-m", str(model), "-f", wav_path, "-l", lang, "-nt", "-t", "4"],
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+
+    cli = Path(os.environ.get("WHISPER_CLI", str(Path.home() / "whisper.cpp" / "build" / "bin" / "whisper-cli")))
+    model = Path(os.environ.get("WHISPER_MODEL", str(Path.home() / "whisper.cpp" / "models" / "ggml-base.bin")))
+    if not cli.is_file() or not model.is_file():
+        return ""
+
+    cpu_total = os.cpu_count() or 4
+    default_threads = max(2, min(4, cpu_total // 2 or 2))
+    try:
+        threads = max(1, min(8, int(os.environ.get("WHISPER_THREADS", str(default_threads)))))
+    except ValueError:
+        threads = default_threads
+
+    cmd = [
+        str(cli),
+        "-m", str(model),
+        "-f", str(wav),
+        "-l", lang,
+        "-nt",
+        "-t", str(threads),
+        "-sns",
+    ]
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return ""
+
     if proc.returncode != 0:
         return ""
-    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
-    return " ".join(lines)
+
+    cleaned_lines = []
+    for ln in proc.stdout.splitlines():
+        s = re.sub(r"\[BLANK_AUDIO\]|\([^)]*\)", "", ln).strip()
+        if s:
+            cleaned_lines.append(s)
+    return " ".join(cleaned_lines)
 
 def handle_voice_record_intent(text: str) -> str:
     low = (text or "").lower()
@@ -2585,42 +2618,107 @@ def handle_voice_record_intent(text: str) -> str:
 
 def handle_voice_file_command(text: str) -> str:
     import glob
+    import re
     import shutil
     import subprocess
+    import tempfile
+    from datetime import datetime
     from pathlib import Path
 
-    low = (text or "").strip().lower()
-    if low in ("transcribe note", "voice note transcribe", "audio transcribe", "note transcribe"):
-        rec_dir = Path.home() / "project2" / "recordings"
-        wav = rec_dir / "note_16k.wav"
-        src_audio = None
-        for cand in ("note.3gp", "note.m4a", "note.ogg", "note.wav"):
-            p = rec_dir / cand
-            if p.exists():
-                src_audio = p
-                break
+    raw = (text or "").strip().lower()
+    m = re.match(
+        r"^(?:transcribe note|voice note transcribe|audio transcribe|note transcribe)(?:\s+(.*))?$",
+        raw,
+    )
+    if not m:
+        return ""
 
-        if not wav.exists() and not src_audio:
-            ext_files = sorted(glob.glob("/storage/emulated/0/TermuxAudioRecording_*.m4a"))
-            if ext_files:
-                src_audio = Path(ext_files[-1])
+    tail = (m.group(1) or "").strip()
+    save_note = bool(re.search(r"(?:^|\s)(?:--save|save(?:-note)?|save_note)(?:\s|$)", tail))
+    tail_clean = re.sub(r"(?:^|\s)(?:--save|save(?:-note)?|save_note)(?=\s|$)", " ", tail).strip()
 
-        if not wav.exists():
-            if not src_audio:
+    lang = "hi"
+    if tail_clean:
+        lm = re.match(r"^(?:--lang=|lang=|-l\s+|lang\s+)?(hi|en|auto)$", tail_clean)
+        if not lm:
+            return "अमान्य भाषा फ़्लैग। केवल hi, en या auto उपयोग करें (वैकल्पिक: --save / save)।"
+        lang = lm.group(1)
+
+    rec_dir = Path.home() / "project2" / "recordings"
+    wav = rec_dir / "note_16k.wav"
+    has_valid_wav = wav.is_file() and wav.stat().st_size > 44
+
+    ext_files = sorted(glob.glob("/storage/emulated/0/TermuxAudioRecording_*.m4a"))
+    latest_ext = Path(ext_files[-1]) if ext_files else None
+
+    src_audio = None
+    for cand in ("note.3gp", "note.m4a", "note.ogg", "note.wav"):
+        p = rec_dir / cand
+        if p.exists():
+            src_audio = p
+            break
+
+    need_convert = False
+    if not has_valid_wav:
+        need_convert = True
+        if not src_audio and latest_ext:
+            src_audio = latest_ext
+    elif latest_ext and latest_ext.stat().st_mtime > wav.stat().st_mtime:
+        need_convert = True
+        src_audio = latest_ext
+
+    fallback_used = False
+    if need_convert:
+        if not src_audio:
+            if not has_valid_wav:
                 return "recordings/note_16k.wav, note.3gp या TermuxAudioRecording_*.m4a नहीं मिली।"
-            if not shutil.which("ffmpeg"):
+        elif not shutil.which("ffmpeg"):
+            if not has_valid_wav:
                 return "ffmpeg उपलब्ध नहीं है; ऑडियो को note_16k.wav में नहीं बदल सके।"
+            fallback_used = True
+        else:
             rec_dir.mkdir(parents=True, exist_ok=True)
-            conv = subprocess.run(
-                ["ffmpeg", "-y", "-i", str(src_audio), "-ar", "16000", "-ac", "1", str(wav)],
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-            if conv.returncode != 0 or not wav.exists():
-                return "ffmpeg से ऑडियो को note_16k.wav में बदलने में विफल रहा।"
+            with tempfile.NamedTemporaryFile(dir=str(rec_dir), suffix=".wav", delete=False) as tmp:
+                tmp_wav = Path(tmp.name)
+            try:
+                conv = subprocess.run(
+                    ["ffmpeg", "-hide_banner", "-y", "-i", str(src_audio), "-ar", "16000", "-ac", "1", str(tmp_wav)],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+                if conv.returncode == 0 and tmp_wav.is_file() and tmp_wav.stat().st_size > 44:
+                    tmp_wav.replace(wav)
+                    has_valid_wav = True
+                else:
+                    tmp_wav.unlink(missing_ok=True)
+                    if not has_valid_wav:
+                        return "ffmpeg से ऑडियो को note_16k.wav में बदलने में विफल रहा।"
+                    fallback_used = True
+            except (subprocess.TimeoutExpired, OSError):
+                tmp_wav.unlink(missing_ok=True)
+                if not has_valid_wav:
+                    return "ffmpeg से ऑडियो को note_16k.wav में बदलने में विफल रहा।"
+                fallback_used = True
 
-        out = transcribe_with_whisper_cli(str(wav), lang="hi")
-        return f"ऑफ़लाइन ट्रांसक्रिप्ट: {out}" if out else "ऑफ़लाइन ट्रांसक्रिप्ट खाली आया या whisper-cli/मॉडल उपलब्ध नहीं है।"
-    return ""
+    if not has_valid_wav:
+        return "वैध note_16k.wav उपलब्ध नहीं है।"
+
+    out = transcribe_with_whisper_cli(str(wav), lang=lang).strip()
+    words = out.split()
+    if not out or (len(words) >= 4 and len(set(words)) == 1):
+        return f"ऑफ़लाइन ट्रांसक्रिप्ट ({lang}) खाली या दोहराव वाला आया; स्पष्ट आवाज़ में दोबारा रिकॉर्ड करें।"
+
+    prefix_note = " (पुराने note_16k.wav का फ़ॉलबैक)" if fallback_used else ""
+    if save_note:
+        notes_path = Path.home() / "project2" / "local_notes.txt"
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+        entry = f"[{stamp}] (voice:{lang}) {out}\n"
+        tmp_path = notes_path.with_suffix(".txt.tmp")
+        existing = notes_path.read_text(encoding="utf-8") if notes_path.exists() else ""
+        tmp_path.write_text(existing + entry, encoding="utf-8")
+        tmp_path.replace(notes_path)
+        return f"ऑफ़लाइन ट्रांसक्रिप्ट ({lang}) सेव हुआ{prefix_note}: {out}"
+
+    return f"ऑफ़लाइन ट्रांसक्रिप्ट ({lang}){prefix_note}: {out}"
 
