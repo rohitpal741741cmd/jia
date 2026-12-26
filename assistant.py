@@ -1110,6 +1110,12 @@ def _handle_chatgpt_termux(raw_text: str):
     return f"प्रस्तावित Termux कमांड: {cmd} — चलाने के लिए 'confirm run' बोलें।"
 
 def handle_local_command(text: str):
+    _vr = handle_voice_record_intent(text)
+    if _vr:
+        return _vr
+    _vf = handle_voice_file_command(text)
+    if _vf:
+        return _vf
     _cg_res = _handle_chatgpt_termux(text)
     if _cg_res:
         return _cg_res
@@ -2548,4 +2554,73 @@ if __name__ == "__main__":
     if _bridge_msgs:
         print("[Bridge]", " | ".join(_bridge_msgs))
 
+
+
+def transcribe_with_whisper_cli(wav_path: str, lang: str = "hi") -> str:
+    import subprocess
+    from pathlib import Path
+
+    cli = Path.home() / "whisper.cpp" / "build" / "bin" / "whisper-cli"
+    model = Path.home() / "whisper.cpp" / "models" / "ggml-base.bin"
+    if not cli.exists() or not model.exists():
+        return ""
+    proc = subprocess.run(
+        [str(cli), "-m", str(model), "-f", wav_path, "-l", lang, "-nt", "-t", "4"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if proc.returncode != 0:
+        return ""
+    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    return " ".join(lines)
+
+def handle_voice_record_intent(text: str) -> str:
+    low = (text or "").lower()
+    if "call" in low and "record" in low:
+        return "Android/Termux में फ़ोन कॉल रिकॉर्डिंग समर्थित नहीं है। चाहें तो 'voice note record' बोलकर माइक से ऑडियो नोट सेव कर सकते हैं।"
+    if any(k in low for k in ("phone record", "voice record", "mic record", "audio record", "farmas")):
+        return "कॉल रिकॉर्डिंग संभव नहीं है; माइक रिकॉर्डिंग के लिए termux-microphone-record से ऑडियो नोट शुरू किया जा सकता है।"
+    return ""
+
+def handle_voice_file_command(text: str) -> str:
+    import glob
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    low = (text or "").strip().lower()
+    if low in ("transcribe note", "voice note transcribe", "audio transcribe", "note transcribe"):
+        rec_dir = Path.home() / "project2" / "recordings"
+        wav = rec_dir / "note_16k.wav"
+        src_audio = None
+        for cand in ("note.3gp", "note.m4a", "note.ogg", "note.wav"):
+            p = rec_dir / cand
+            if p.exists():
+                src_audio = p
+                break
+
+        if not wav.exists() and not src_audio:
+            ext_files = sorted(glob.glob("/storage/emulated/0/TermuxAudioRecording_*.m4a"))
+            if ext_files:
+                src_audio = Path(ext_files[-1])
+
+        if not wav.exists():
+            if not src_audio:
+                return "recordings/note_16k.wav, note.3gp या TermuxAudioRecording_*.m4a नहीं मिली।"
+            if not shutil.which("ffmpeg"):
+                return "ffmpeg उपलब्ध नहीं है; ऑडियो को note_16k.wav में नहीं बदल सके।"
+            rec_dir.mkdir(parents=True, exist_ok=True)
+            conv = subprocess.run(
+                ["ffmpeg", "-y", "-i", str(src_audio), "-ar", "16000", "-ac", "1", str(wav)],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if conv.returncode != 0 or not wav.exists():
+                return "ffmpeg से ऑडियो को note_16k.wav में बदलने में विफल रहा।"
+
+        out = transcribe_with_whisper_cli(str(wav), lang="hi")
+        return f"ऑफ़लाइन ट्रांसक्रिप्ट: {out}" if out else "ऑफ़लाइन ट्रांसक्रिप्ट खाली आया या whisper-cli/मॉडल उपलब्ध नहीं है।"
+    return ""
 
