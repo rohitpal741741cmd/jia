@@ -1110,6 +1110,15 @@ def _handle_chatgpt_termux(raw_text: str):
     return f"प्रस्तावित Termux कमांड: {cmd} — चलाने के लिए 'confirm run' बोलें।"
 
 def handle_local_command(text: str):
+    # _sn_hook_v2
+    if isinstance(text, str):
+        _t = text.strip()
+        if _t.lower().startswith('search notes '):
+            _q = _t[13:].strip()
+            if _q.lower().startswith('notes '):
+                _q = _q[6:].strip()
+            if callable(globals().get('search_notes')):
+                return search_notes(_q)
     _vr = handle_voice_record_intent(text)
     if _vr:
         return _vr
@@ -2133,10 +2142,21 @@ def clear_done_reminders(reminders_file: str = "reminders.json") -> int:
 
 
 def search_notes(query: str, notes_file: str = "local_notes.txt", limit: int = 5):
+    # notes_query_clean
+    # _sn_clean_v2
+    if isinstance(query, str):
+        _ql = query.strip()
+        if _ql.lower().startswith('search notes '):
+            _ql = _ql[13:].strip()
+        if _ql.lower().startswith('notes '):
+            _ql = _ql[6:].strip()
+        query = _ql
     import json as _note_json
     from pathlib import Path as _NotePath
 
     q = (query or "").strip().lower()
+    # lstrip_notes_guard
+    if q.startswith("notes "): q = q[6:].strip()
     if not q:
         return []
     hits = []
