@@ -2695,65 +2695,159 @@ def plan_chained_voice_input(user_text: str, normal_reply_fn=None, history=None,
 
     return " | ".join(local_results)
 
+
+# _cli_file_mode_v1
+def build_cli_parser():
+    import argparse
+    parser = argparse.ArgumentParser(add_help=True)
+    parser.add_argument(
+        "--file",
+        dest="audio_file",
+        default=None,
+        help="Offline audio file path to inspect/process safely without live mic",
+    )
+    parser.add_argument(
+        "--lang",
+        dest="lang",
+        default="auto",
+        choices=["auto", "hi", "en", "hinglish"],
+        help="Language hint for offline file processing",
+    )
+    parser.add_argument(
+        "--save",
+        dest="save_note",
+        action="store_true",
+        help="Persist result to local_notes.txt (disabled unless explicitly passed)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        dest="dry_run",
+        action="store_true",
+        help="Validate file & routing without TTS, network calls, or note writes",
+    )
+    return parser
+
+
+def run_cli_file_mode(argv=None) -> bool:
+    from pathlib import Path as _Path
+    parser = build_cli_parser()
+    args, _unknown = parser.parse_known_args(argv)
+    if not args.audio_file and not args.dry_run:
+        return False
+
+    info = {
+        "dry_run": bool(args.dry_run),
+        "lang": args.lang,
+        "save": bool(args.save_note),
+        "audio_file": args.audio_file,
+        "exists": False,
+        "size_bytes": 0,
+        "status": "DRY_RUN_ONLY",
+    }
+
+    if args.audio_file:
+        p = _Path(args.audio_file).expanduser()
+        info["audio_file"] = str(p)
+        if not p.exists() or not p.is_file():
+            info["status"] = "MISSING_FILE"
+            print(info)
+            return True
+        size = p.stat().st_size
+        info["exists"] = True
+        info["size_bytes"] = size
+        if size <= 0:
+            info["status"] = "EMPTY_FILE"
+            print(info)
+            return True
+
+        if args.dry_run:
+            info["status"] = "VALIDATED_DRY_RUN"
+            print(info)
+            return True
+
+        fn = globals().get("handle_voice_file_command")
+        if callable(fn):
+            try:
+                out = fn(str(p))
+            except TypeError:
+                out = fn(p)
+            info["status"] = "HANDLED"
+            info["output"] = out
+        else:
+            info["status"] = "NO_FILE_HANDLER"
+
+        if args.save_note and info.get("output"):
+            notes_path = _Path.home() / "project2/local_notes.txt"
+            with notes_path.open("a", encoding="utf-8") as f:
+                f.write(f"(file:{args.lang}) {info['output']}\n")
+            info["saved_to"] = str(notes_path)
+
+        print(info)
+        return True
+
+    print(info)
+    return True
+
 if __name__ == "__main__":
-    main()
-    _bridge_msgs = process_bridge_queue()
-    if _bridge_msgs:
-        print("[Bridge]", " | ".join(_bridge_msgs))
+    if not run_cli_file_mode():
+        main()
+        _bridge_msgs = process_bridge_queue()
+        if _bridge_msgs:
+            print("[Bridge]", " | ".join(_bridge_msgs))
 
 
 
-def transcribe_with_whisper_cli(wav_path: str, lang: str = "hi") -> str:
-    import os
-    import re
-    import subprocess
-    from pathlib import Path
+    def transcribe_with_whisper_cli(wav_path: str, lang: str = "hi") -> str:
+        import os
+        import re
+        import subprocess
+        from pathlib import Path
 
-    wav = Path(wav_path)
-    if not wav.is_file() or wav.stat().st_size < 64:
-        return ""
+        wav = Path(wav_path)
+        if not wav.is_file() or wav.stat().st_size < 64:
+            return ""
 
-    cli = Path(os.environ.get("WHISPER_CLI", str(Path.home() / "whisper.cpp" / "build" / "bin" / "whisper-cli")))
-    model = Path(os.environ.get("WHISPER_MODEL", str(Path.home() / "whisper.cpp" / "models" / "ggml-base.bin")))
-    if not cli.is_file() or not model.is_file():
-        return ""
+        cli = Path(os.environ.get("WHISPER_CLI", str(Path.home() / "whisper.cpp" / "build" / "bin" / "whisper-cli")))
+        model = Path(os.environ.get("WHISPER_MODEL", str(Path.home() / "whisper.cpp" / "models" / "ggml-base.bin")))
+        if not cli.is_file() or not model.is_file():
+            return ""
 
-    cpu_total = os.cpu_count() or 4
-    default_threads = max(2, min(4, cpu_total // 2 or 2))
-    try:
-        threads = max(1, min(8, int(os.environ.get("WHISPER_THREADS", str(default_threads)))))
-    except ValueError:
-        threads = default_threads
+        cpu_total = os.cpu_count() or 4
+        default_threads = max(2, min(4, cpu_total // 2 or 2))
+        try:
+            threads = max(1, min(8, int(os.environ.get("WHISPER_THREADS", str(default_threads)))))
+        except ValueError:
+            threads = default_threads
 
-    cmd = [
-        str(cli),
-        "-m", str(model),
-        "-f", str(wav),
-        "-l", lang,
-        "-nt",
-        "-t", str(threads),
-        "-sns",
-    ]
+        cmd = [
+            str(cli),
+            "-m", str(model),
+            "-f", str(wav),
+            "-l", lang,
+            "-nt",
+            "-t", str(threads),
+            "-sns",
+        ]
 
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=90,
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return ""
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            return ""
 
-    if proc.returncode != 0:
-        return ""
+        if proc.returncode != 0:
+            return ""
 
-    cleaned_lines = []
-    for ln in proc.stdout.splitlines():
-        s = re.sub(r"\[BLANK_AUDIO\]|\([^)]*\)", "", ln).strip()
-        if s:
-            cleaned_lines.append(s)
-    return " ".join(cleaned_lines)
+        cleaned_lines = []
+        for ln in proc.stdout.splitlines():
+            s = re.sub(r"\[BLANK_AUDIO\]|\([^)]*\)", "", ln).strip()
+            if s:
+                cleaned_lines.append(s)
+        return " ".join(cleaned_lines)
 
 
 
