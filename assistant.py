@@ -1111,6 +1111,18 @@ def _handle_chatgpt_termux(raw_text: str):
 
 def handle_local_command(text: str):
     # _sn_hook_v2
+    # _sn_return_fix_v3
+    if isinstance(text, str):
+        _t = text.strip()
+        if _t.lower().startswith('search notes '):
+            _q = _t[13:].strip()
+            if _q.lower().startswith('notes '):
+                _q = _q[6:].strip()
+            if callable(globals().get('search_notes')):
+                _res = search_notes(_q)
+                if isinstance(_res, list):
+                    return '\n'.join(str(x) for x in _res).strip()
+                return (str(_res) if _res is not None else '').strip()
     if isinstance(text, str):
         _t = text.strip()
         if _t.lower().startswith('search notes '):
