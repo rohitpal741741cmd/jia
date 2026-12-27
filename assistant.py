@@ -1117,6 +1117,63 @@ def handle_voice_record_intent(text: str) -> str:
         return "कॉल रिकॉर्डिंग संभव नहीं है; माइक रिकॉर्डिंग के लिए termux-microphone-record से ऑडियो नोट शुरू किया जा सकता है।"
     return ""
 
+# _voice_file_fallback_v1
+def _voice_file_fallback_text(candidate: str, reason: str) -> str:
+    import math, os, shutil, struct, subprocess, wave
+    from pathlib import Path as _P
+
+    if not candidate:
+        return ""
+    p = _P(candidate).expanduser()
+    if not p.exists():
+        return f"[voice-fallback] फ़ाइल नहीं मिली: {p.name}"
+    if p.stat().st_size == 0:
+        return f"[voice-fallback] खाली ऑडियो फ़ाइल (0B): {p.name}"
+
+    if p.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(p), "rb") as w:
+                sr = w.getframerate() or 1
+                n = w.getnframes()
+                sw = w.getsampwidth()
+                frames = w.readframes(min(n, sr * 15))
+                rms = 0
+                if frames and sw in (1, 2, 4):
+                    if sw == 1:
+                        samples = [b - 128 for b in frames]
+                    elif sw == 2:
+                        cnt = len(frames) // 2
+                        samples = struct.unpack("<" + "h" * cnt, frames[: cnt * 2])
+                    else:
+                        cnt = len(frames) // 4
+                        samples = struct.unpack("<" + "i" * cnt, frames[: cnt * 4])
+                    if samples:
+                        rms = int(math.sqrt(sum(s * s for s in samples) / len(samples)))
+                if n == 0 or rms < 50:
+                    return f"[voice-fallback] साइलेंट या बहुत कम सिग्नल (rms={rms}, dur={n/sr:.2f}s): {p.name}"
+        except Exception as e:
+            return f"[voice-fallback] WAV जांच विफल ({type(e).__name__}): {p.name}"
+
+    custom_cmd = os.environ.get("ASSISTANT_FILE_STT_CMD", "").strip()
+    if custom_cmd:
+        try:
+            proc = subprocess.run(
+                custom_cmd.split() + [str(p)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            out = (proc.stdout or "").strip()
+            if proc.returncode == 0 and out:
+                return out
+        except Exception:
+            pass
+
+    if shutil.which("whisper") is None:
+        return f"[voice-fallback] STT बैकएंड उपलब्ध नहीं है ({reason}): {p.name}"
+    return ""
+
 # _voice_file_diag_v1
 def _diag_voice_file_reason(target, stage: str, detail: str = "") -> str:
     import math, struct, sys, wave
@@ -1279,6 +1336,9 @@ def handle_voice_file_command(text: str):
     if res is None or (isinstance(res, str) and not res.strip()):
         backend_hint = "stt_backend_missing_or_no_transcript"
         _diag_voice_file_reason(candidate, "empty_output", backend_hint)
+        fb = _voice_file_fallback_text(candidate, backend_hint)
+        if fb:
+            return fb
     return res
 
 
