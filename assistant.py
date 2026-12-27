@@ -1117,7 +1117,39 @@ def handle_voice_record_intent(text: str) -> str:
         return "कॉल रिकॉर्डिंग संभव नहीं है; माइक रिकॉर्डिंग के लिए termux-microphone-record से ऑडियो नोट शुरू किया जा सकता है।"
     return ""
 
-def handle_voice_file_command(text: str) -> str:
+# _voice_file_diag_v1
+def _diag_voice_file_reason(target, stage: str, detail: str = "") -> str:
+    import sys, wave, audioop
+    from pathlib import Path as _P
+    reasons = [f"stage={stage}"]
+    p = _P(str(target)).expanduser() if target else None
+    if p is None:
+        reasons.append("path=None")
+    elif not p.exists():
+        reasons.append("missing_file")
+    elif p.stat().st_size == 0:
+        reasons.append("empty_file")
+    elif p.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(p), "rb") as w:
+                sr = w.getframerate() or 1
+                n = w.getnframes()
+                dur = n / sr
+                frames = w.readframes(min(n, sr * 15))
+                rms = audioop.rms(frames, w.getsampwidth()) if frames else 0
+                reasons.append(f"dur={dur:.2f}s")
+                reasons.append(f"rms={rms}")
+                if n == 0 or rms < 50:
+                    reasons.append("silent_or_low_rms")
+        except Exception as e:
+            reasons.append(f"wav_inspect_err={type(e).__name__}:{e}")
+    if detail:
+        reasons.append(detail)
+    msg = "[voice_file_diag] " + " | ".join(reasons)
+    print(msg, file=sys.stderr)
+    return msg
+
+def _orig_handle_voice_file_command(text: str) -> str:
     import glob
     import re
     import shutil
@@ -1222,6 +1254,21 @@ def handle_voice_file_command(text: str) -> str:
         return f"ऑफ़लाइन ट्रांसक्रिप्ट ({lang}) सेव हुआ{prefix_note}: {out}"
 
     return f"ऑफ़लाइन ट्रांसक्रिप्ट ({lang}){prefix_note}: {out}"
+
+def handle_voice_file_command(text: str):
+    import re
+    m = re.search(r"([\w./~-]+\.(?:wav|mp3|m4a|ogg|opus|flac))", str(text or ""), re.I)
+    candidate = m.group(1) if m else (str(text).strip() if isinstance(text, str) else "")
+    try:
+        res = _orig_handle_voice_file_command(text)
+    except Exception as exc:
+        _diag_voice_file_reason(candidate, "exception", f"{type(exc).__name__}:{exc}")
+        return ""
+    if res is None or (isinstance(res, str) and not res.strip()):
+        backend_hint = "stt_backend_missing_or_no_transcript"
+        _diag_voice_file_reason(candidate, "empty_output", backend_hint)
+    return res
+
 
 def handle_local_command(text: str):
     # _sn_hook_v2
