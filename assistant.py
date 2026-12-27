@@ -1109,6 +1109,14 @@ def _handle_chatgpt_termux(raw_text: str):
     _CG_PENDING_FILE.write_text(cmd, encoding="utf-8")
     return f"प्रस्तावित Termux कमांड: {cmd} — चलाने के लिए 'confirm run' बोलें।"
 
+def handle_voice_record_intent(text: str) -> str:
+    low = (text or "").lower()
+    if "call" in low and "record" in low:
+        return "Android/Termux में फ़ोन कॉल रिकॉर्डिंग समर्थित नहीं है। चाहें तो 'voice note record' बोलकर माइक से ऑडियो नोट सेव कर सकते हैं।"
+    if any(k in low for k in ("phone record", "voice record", "mic record", "audio record", "farmas")):
+        return "कॉल रिकॉर्डिंग संभव नहीं है; माइक रिकॉर्डिंग के लिए termux-microphone-record से ऑडियो नोट शुरू किया जा सकता है।"
+    return ""
+
 def handle_local_command(text: str):
     # _sn_hook_v2
     # _sn_return_fix_v3
@@ -1131,7 +1139,8 @@ def handle_local_command(text: str):
                 _q = _q[6:].strip()
             if callable(globals().get('search_notes')):
                 return search_notes(_q)
-    _vr = handle_voice_record_intent(text)
+    _fn_vr = globals().get("handle_voice_record_intent")
+    _vr = _fn_vr(text) if callable(_fn_vr) else ""
     if _vr:
         return _vr
     _vf = handle_voice_file_command(text)
@@ -2640,13 +2649,6 @@ def transcribe_with_whisper_cli(wav_path: str, lang: str = "hi") -> str:
             cleaned_lines.append(s)
     return " ".join(cleaned_lines)
 
-def handle_voice_record_intent(text: str) -> str:
-    low = (text or "").lower()
-    if "call" in low and "record" in low:
-        return "Android/Termux में फ़ोन कॉल रिकॉर्डिंग समर्थित नहीं है। चाहें तो 'voice note record' बोलकर माइक से ऑडियो नोट सेव कर सकते हैं।"
-    if any(k in low for k in ("phone record", "voice record", "mic record", "audio record", "farmas")):
-        return "कॉल रिकॉर्डिंग संभव नहीं है; माइक रिकॉर्डिंग के लिए termux-microphone-record से ऑडियो नोट शुरू किया जा सकता है।"
-    return ""
 
 def handle_voice_file_command(text: str) -> str:
     import glob
