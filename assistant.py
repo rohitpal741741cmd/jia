@@ -1119,7 +1119,7 @@ def handle_voice_record_intent(text: str) -> str:
 
 # _voice_file_diag_v1
 def _diag_voice_file_reason(target, stage: str, detail: str = "") -> str:
-    import sys, wave, audioop
+    import math, struct, sys, wave
     from pathlib import Path as _P
     reasons = [f"stage={stage}"]
     p = _P(str(target)).expanduser() if target else None
@@ -1134,9 +1134,21 @@ def _diag_voice_file_reason(target, stage: str, detail: str = "") -> str:
             with wave.open(str(p), "rb") as w:
                 sr = w.getframerate() or 1
                 n = w.getnframes()
+                sw = w.getsampwidth()
                 dur = n / sr
                 frames = w.readframes(min(n, sr * 15))
-                rms = audioop.rms(frames, w.getsampwidth()) if frames else 0
+                rms = 0
+                if frames and sw in (1, 2, 4):
+                    if sw == 1:
+                        samples = [b - 128 for b in frames]
+                    elif sw == 2:
+                        cnt = len(frames) // 2
+                        samples = struct.unpack("<" + "h" * cnt, frames[: cnt * 2])
+                    else:
+                        cnt = len(frames) // 4
+                        samples = struct.unpack("<" + "i" * cnt, frames[: cnt * 4])
+                    if samples:
+                        rms = int(math.sqrt(sum(s * s for s in samples) / len(samples)))
                 reasons.append(f"dur={dur:.2f}s")
                 reasons.append(f"rms={rms}")
                 if n == 0 or rms < 50:
