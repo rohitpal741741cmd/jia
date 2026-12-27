@@ -1218,6 +1218,61 @@ def _diag_voice_file_reason(target, stage: str, detail: str = "") -> str:
     print(msg, file=sys.stderr)
     return msg
 
+
+# _voice_ret_helper_v1
+def _extract_stt_transcript(raw_stdout: str) -> str:
+    import json
+    txt = (raw_stdout or "").strip()
+    if not txt:
+        return ""
+    for line in reversed(txt.splitlines()):
+        s = line.strip()
+        if s.startswith("{") and s.endswith("}"):
+            try:
+                obj = json.loads(s)
+                if isinstance(obj, dict):
+                    for k in ("output", "text", "transcript"):
+                        v = obj.get(k)
+                        if isinstance(v, str) and v.strip():
+                            return v.strip()
+            except Exception:
+                pass
+    for line in reversed(txt.splitlines()):
+        s = line.strip()
+        if s and not s.startswith("[voice_file_diag]"):
+            return s
+    return ""
+
+def _fallback_stt_wrapper(audio_path: str, lang: str) -> str:
+    import os, shlex, subprocess
+    cmd_str = os.environ.get("ASSISTANT_FILE_STT_CMD", "").strip()
+    if not cmd_str or not audio_path:
+        return ""
+    base = shlex.split(cmd_str)
+    candidates = [
+        base + [audio_path, lang] if lang else base + [audio_path],
+        base + ["--file", audio_path] + (["--lang", lang] if lang else []),
+    ]
+    for cmd in candidates:
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                env=os.environ.copy(),
+            )
+        except Exception:
+            continue
+        out = _extract_stt_transcript(proc.stdout or "")
+        if proc.returncode == 0 and out:
+            return out
+        err_l = (proc.stderr or "").lower()
+        if not any(tok in err_l for tok in ("usage:", "unrecognized", "unknown option")):
+            if out:
+                return out
+    return ""
+
 def _orig_handle_voice_file_command(text: str) -> str:
     import glob
     import re
@@ -1233,6 +1288,13 @@ def _orig_handle_voice_file_command(text: str) -> str:
         raw,
     )
     if not m:
+        _m_file = re.search(r"([\w./~-]+\.(?:wav|mp3|m4a|ogg|opus|flac))", str(text or ""), re.I)
+        _m_lang = re.search(r"--lang\s+([a-zA-Z-]+)", str(text or ""))
+        _audio_p = _m_file.group(1) if _m_file else ""
+        _lang_v = _m_lang.group(1) if _m_lang else "en"
+        _fb_out = _fallback_stt_wrapper(_audio_p, _lang_v)
+        if _fb_out:
+            return _fb_out
         return ""
 
     tail = (m.group(1) or "").strip()
@@ -1333,7 +1395,17 @@ def handle_voice_file_command(text: str):
     except Exception as exc:
         _diag_voice_file_reason(candidate, "exception", f"{type(exc).__name__}:{exc}")
         return ""
-    if res is None or (isinstance(res, str) and not res.strip()):
+    _has_transcript = (
+        (isinstance(res, str) and bool(res.strip()))
+        or (
+            isinstance(res, dict)
+            and any(
+                bool(str(res.get(k) or "").strip())
+                for k in ("output", "text", "transcript")
+            )
+        )
+    )
+    if res is None or not _has_transcript:
         backend_hint = "stt_backend_missing_or_no_transcript"
         _diag_voice_file_reason(candidate, "empty_output", backend_hint)
         fb = _voice_file_fallback_text(candidate, backend_hint)
