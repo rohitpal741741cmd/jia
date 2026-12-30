@@ -44,20 +44,16 @@ def listen() -> str:
         print('[Bridge Error]', _be)
 
     print("\n🎤 बोलिए...", flush=True)
-    try:
-        res = subprocess.run(
-            ["termux-speech-to-text"],
-            capture_output=True,
-            text=True,
-            timeout=35,
-        )
-    except subprocess.TimeoutExpired:
-        print("⚠️ सुनने में समय ज़्यादा लगा, दोबारा कोशिश करें।", flush=True)
+    _stt_text, _stt_stage = _run_termux_stt_with_diag(["termux-speech-to-text"], timeout_sec=35)
+    if _stt_stage == "exec_error":
+        print("❌ 'termux-speech-to-text' नहीं मिला या चल नहीं पाया। 'pkg install termux-api' जांचें।", flush=True)
         return ""
-    except FileNotFoundError:
-        print("❌ 'termux-speech-to-text' नहीं मिला। 'pkg install termux-api' चलाएं।", flush=True)
+    if _stt_stage == "timeout":
+        print("⚠️ सुनने में समय ज़्यादा लगा (stderr में [mic_stt_diag] जांचें), दोबारा कोशिश करें।", flush=True)
         return ""
-    return parse_stt_output(res.stdout)
+    if not _stt_text:
+        return ""
+    return parse_stt_output(_stt_text) if "parse_stt_output" in globals() else _stt_text
 
 
 def read_notes_summary(query_word: str = "") -> str:
@@ -1386,7 +1382,24 @@ def _orig_handle_voice_file_command(text: str) -> str:
 
     return f"ऑफ़लाइन ट्रांसक्रिप्ट ({lang}){prefix_note}: {out}"
 
+
+# _voice_file_route_guard_v1
+def _looks_like_voice_file_request(text: str) -> bool:
+    import os, re
+    s = (text or "").strip()
+    if not s:
+        return False
+    if re.search(r"(?:^|\s)--file(?:\s|=)", s):
+        return True
+    m = re.search(r"([\w./~-]+\.(?:wav|mp3|m4a|ogg|opus|flac))", s, re.I)
+    if not m:
+        return False
+    cand = os.path.expanduser(m.group(1))
+    return ("/" in m.group(1) or cand.startswith("recordings/")) or os.path.exists(cand)
+
 def handle_voice_file_command(text: str):
+    if not _looks_like_voice_file_request(text):
+        return ""
     import re
     m = re.search(r"([\w./~-]+\.(?:wav|mp3|m4a|ogg|opus|flac))", str(text or ""), re.I)
     candidate = m.group(1) if m else (str(text).strip() if isinstance(text, str) else "")
@@ -2110,6 +2123,60 @@ def save_and_run_artifact(text: str):
     except Exception:
         pass
     return f"आर्टिफैक्ट सेव हो गया: {out_file}"
+
+
+# _mic_stt_diag_v1
+def _run_termux_stt_with_diag(cmd: list[str], timeout_sec: int = 25) -> tuple[str, str]:
+    import json, os, subprocess, sys, time
+    t0 = time.monotonic()
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+            env=os.environ.copy(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        elapsed = round(time.monotonic() - t0, 2)
+        err_tail = (exc.stderr or "") if isinstance(exc.stderr, str) else ""
+        print(f"[mic_stt_diag] stage=timeout elapsed={elapsed}s limit={timeout_sec}s err={err_tail.strip()[:200]}", file=sys.stderr)
+        return "", "timeout"
+    except Exception as exc:
+        elapsed = round(time.monotonic() - t0, 2)
+        print(f"[mic_stt_diag] stage=exec_error elapsed={elapsed}s err={type(exc).__name__}: {exc}", file=sys.stderr)
+        return "", "exec_error"
+
+    elapsed = round(time.monotonic() - t0, 2)
+    raw_out = (proc.stdout or "").strip()
+    raw_err = (proc.stderr or "").strip()
+    if proc.returncode != 0:
+        print(f"[mic_stt_diag] stage=nonzero_rc rc={proc.returncode} elapsed={elapsed}s err={raw_err[:200]}", file=sys.stderr)
+        return "", "nonzero_rc"
+
+    transcript = ""
+    if raw_out:
+        try:
+            obj = json.loads(raw_out)
+            if isinstance(obj, dict):
+                for k in ("text", "transcript", "output"):
+                    v = obj.get(k)
+                    if isinstance(v, str) and v.strip():
+                        transcript = v.strip()
+                        break
+            elif isinstance(obj, list) and obj:
+                first = obj[0]
+                if isinstance(first, dict):
+                    transcript = str(first.get("text") or first.get("transcript") or "").strip()
+                elif isinstance(first, str):
+                    transcript = first.strip()
+        except Exception:
+            transcript = raw_out.splitlines()[-1].strip()
+
+    if not transcript:
+        print(f"[mic_stt_diag] stage=empty_transcript rc=0 elapsed={elapsed}s err={raw_err[:200]}", file=sys.stderr)
+        return "", "empty_transcript"
+    return transcript, "ok"
 
 def main() -> None:
     start_reminder_watcher()
